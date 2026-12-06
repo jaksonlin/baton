@@ -112,6 +112,7 @@ func (d *Daemon) UpdateSources(_ context.Context, req web.UpdateSourcesRequest) 
 		syn.UpdateConfig(nextCfg)
 	}
 	rep := d.DiscoverSources()
+	d.logger.Printf("sources updated: wsl=%v active=%v", rep.AutoDiscoverWSL, d.Status().ActiveSources)
 
 	if syn != nil {
 		d.bgMu.Lock()

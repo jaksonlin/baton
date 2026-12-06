@@ -221,6 +221,7 @@ func NewHandler(client *rpc.Client, cfg config.ClientConfig, ctrl SyncController
 	mux.HandleFunc("POST /api/ingest", handleIngest(client))
 	mountDiscoverRoutes(mux, cfg, ctrl)
 	mountPairRoutes(mux, ctrl)
+	mountLogRoute(mux, ctrl)
 
 	return localGuard(mux)
 }

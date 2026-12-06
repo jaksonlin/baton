@@ -113,6 +113,7 @@ func (d *Daemon) CompletePairing(ctx context.Context, req web.PairCompleteReques
 	})
 	d.rebuildHandler()
 	rep := d.DiscoverSources()
+	d.logger.Printf("paired device=%s server=%s", claimed.Device.ID, serverURL)
 
 	d.bgMu.Lock()
 	loopCtx := d.bgCtx

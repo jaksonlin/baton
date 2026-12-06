@@ -27,6 +27,7 @@ type Daemon struct {
 	cfgMu      sync.RWMutex
 	cfg        config.ClientConfig
 	cfgPath    string
+	logPath    string
 	version    string
 	httpClient *http.Client
 	client     *rpc.Client
@@ -55,6 +56,28 @@ func (d *Daemon) SetConfigPath(path string) {
 	d.cfgMu.Lock()
 	d.cfgPath = strings.TrimSpace(path)
 	d.cfgMu.Unlock()
+}
+
+// SetLogPath records the local client log file path surfaced via Tray & /api/logs.
+func (d *Daemon) SetLogPath(path string) {
+	d.cfgMu.Lock()
+	d.logPath = strings.TrimSpace(path)
+	d.cfgMu.Unlock()
+}
+
+// LogPath returns the active client log path (empty when logging solely to stderr).
+func (d *Daemon) LogPath() string {
+	d.cfgMu.RLock()
+	p := d.logPath
+	d.cfgMu.RUnlock()
+	return p
+}
+
+// ReadLogs implements web.LogReader to expose trailing client log lines over /api/logs.
+func (d *Daemon) ReadLogs(maxLines int) (string, string, error) {
+	p := d.LogPath()
+	content, err := ReadLogTail(p, maxLines)
+	return p, content, err
 }
 
 // New constructs a unified local Daemon. If client == nil, Daemon starts in "unconfigured" pairing-wizard mode.
@@ -175,6 +198,7 @@ func (d *Daemon) TriggerSync(ctx context.Context) (web.SyncStatus, error) {
 	d.syncMu.Lock()
 	defer d.syncMu.Unlock()
 
+	firstSync := d.Status().LastSyncAt == ""
 	d.updateStatus(func(s *web.SyncStatus) {
 		s.Syncing = true
 	})
@@ -195,6 +219,12 @@ func (d *Daemon) TriggerSync(ctx context.Context) (web.SyncStatus, error) {
 		s.LastInserted = stats.Inserted
 		s.TotalPushed += stats.Inserted
 	})
+	if err != nil {
+		d.logger.Printf("sync error: %v", err)
+	} else if firstSync || stats.Collected > 0 || stats.Inserted > 0 {
+		d.logger.Printf("sync ok: collected=%d inserted=%d skipped=%d sources=%v wsl=%v",
+			stats.Collected, stats.Inserted, stats.Skipped, stats.ActiveSources, stats.WSLDistros)
+	}
 	return st, err
 }
 
@@ -235,6 +265,7 @@ func (d *Daemon) ServeListener(ctx context.Context, ln net.Listener) error {
 	d.updateStatus(func(s *web.SyncStatus) {
 		s.ListenAddr = ln.Addr().String()
 	})
+	d.logger.Printf("baton daemon listening on http://%s (status=%s)", ln.Addr().String(), d.Status().Status)
 
 	httpSrv := &http.Server{
 		Handler:           d.Handler(),
@@ -321,11 +352,13 @@ func CheckHealth(listenAddr string) (*web.SyncStatus, bool) {
 	return &st, st.Status == "ok" || st.Status == "unconfigured"
 }
 
-// OpenBrowser opens rawURL in the user's default system browser.
+// OpenBrowser opens rawURL (or a local file path) in the user's default system handler.
 func OpenBrowser(rawURL string) error {
 	switch runtime.GOOS {
 	case "windows":
-		return exec.Command("rundll32", "url.dll,FileProtocolHandler", rawURL).Start()
+		cmd := exec.Command("rundll32", "url.dll,FileProtocolHandler", rawURL)
+		hideCmdWindow(cmd)
+		return cmd.Start()
 	case "darwin":
 		return exec.Command("open", rawURL).Start()
 	default:

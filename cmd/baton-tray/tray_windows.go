@@ -41,12 +41,12 @@ const (
 	cmdSyncNow       = 1002
 	cmdExit          = 1003
 	cmdDetectTools   = 1004
+	cmdOpenLogs      = 1005
 )
 
 var (
 	user32   = windows.NewLazySystemDLL("user32.dll")
 	shell32  = windows.NewLazySystemDLL("shell32.dll")
-	gdi32    = windows.NewLazySystemDLL("gdi32.dll")
 	kernel32 = windows.NewLazySystemDLL("kernel32.dll")
 
 	procGetModuleHandleW      = kernel32.NewProc("GetModuleHandleW")
@@ -70,8 +70,6 @@ var (
 	procSetForegroundWindow   = user32.NewProc("SetForegroundWindow")
 	procRegisterWindowMessage = user32.NewProc("RegisterWindowMessageW")
 	procShellNotifyIconW      = shell32.NewProc("Shell_NotifyIconW")
-	procCreateBitmap          = gdi32.NewProc("CreateBitmap")
-	procDeleteObject          = gdi32.NewProc("DeleteObject")
 )
 
 type wndClassExW struct {
@@ -119,14 +117,6 @@ type notifyIconDataW struct {
 	dwInfoFlags      uint32
 	guidItem         windows.GUID
 	hBalloonIcon     windows.Handle
-}
-
-type iconInfo struct {
-	fIcon    uint32
-	xHotspot uint32
-	yHotspot uint32
-	hbmMask  windows.Handle
-	hbmColor windows.Handle
 }
 
 type winTray struct {
@@ -282,6 +272,12 @@ func trayWndProc(hwnd windows.Handle, msg uint32, wParam, lParam uintptr) uintpt
 				_ = daemon.OpenBrowser(consoleURLForStatus(t.console, t.daemon.Status()))
 			case cmdDetectTools:
 				go t.detectAndShowDialog()
+			case cmdOpenLogs:
+				if lp := t.daemon.LogPath(); lp != "" {
+					_ = daemon.OpenBrowser(lp)
+				} else {
+					_ = daemon.OpenBrowser(t.console + "/api/logs")
+				}
 			case cmdSyncNow:
 				go func() { _, _ = t.daemon.TriggerSync(t.ctx) }()
 			case cmdExit:
@@ -335,6 +331,7 @@ func (t *winTray) showMenu() {
 	}
 	appendMenuItem(menuHandle, mfString, cmdOpenUI, openLabel)
 	appendMenuItem(menuHandle, mfString, cmdDetectTools, "探测本机 AI 工具...")
+	appendMenuItem(menuHandle, mfString, cmdOpenLogs, "查看客户端日志")
 	appendMenuItem(menuHandle, mfString, cmdSyncNow, "立即同步")
 	_, _, _ = procAppendMenuW.Call(menuHandle, mfSeparator, 0, 0)
 	appendMenuItem(menuHandle, mfString, cmdExit, "退出 Baton")
@@ -357,47 +354,4 @@ func appendMenuItem(menu uintptr, flags, id uintptr, label string) {
 		return
 	}
 	_, _, _ = procAppendMenuW.Call(menu, flags, id, uintptr(unsafe.Pointer(p)))
-}
-
-func createBatonIcon() (windows.Handle, bool) {
-	const size = 16
-	var pixels [size * size]uint32
-	var mask [size * 2]byte
-
-	// 16x16 BGRA badge (#0284c7 background with white baton diagonal).
-	for y := 0; y < size; y++ {
-		for x := 0; x < size; x++ {
-			col := uint32(0xFF0284C7)
-			if x == 0 || y == 0 || x == size-1 || y == size-1 {
-				col = 0xFF0F172A
-			}
-			if (x+y >= 13 && x+y <= 16) && x >= 3 && x <= 12 {
-				col = 0xFFFFFFFF
-			}
-			pixels[y*size+x] = col
-		}
-	}
-
-	colorBmp, _, _ := procCreateBitmap.Call(size, size, 1, 32, uintptr(unsafe.Pointer(&pixels[0])))
-	if colorBmp == 0 {
-		return 0, false
-	}
-	defer procDeleteObject.Call(colorBmp)
-
-	maskBmp, _, _ := procCreateBitmap.Call(size, size, 1, 1, uintptr(unsafe.Pointer(&mask[0])))
-	if maskBmp == 0 {
-		return 0, false
-	}
-	defer procDeleteObject.Call(maskBmp)
-
-	ii := iconInfo{
-		fIcon:    1,
-		hbmMask:  windows.Handle(maskBmp),
-		hbmColor: windows.Handle(colorBmp),
-	}
-	hIcon, _, _ := procCreateIconIndirect.Call(uintptr(unsafe.Pointer(&ii)))
-	if hIcon == 0 {
-		return 0, false
-	}
-	return windows.Handle(hIcon), true
 }

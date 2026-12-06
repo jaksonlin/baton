@@ -134,14 +134,18 @@ func ExtractGitContext(dir string) (branch string, changedFiles []string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	if out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--abbrev-ref", "HEAD").Output(); err == nil {
+	revCmd := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--abbrev-ref", "HEAD")
+	hideCmdWindow(revCmd)
+	if out, err := revCmd.Output(); err == nil {
 		b := strings.TrimSpace(string(out))
 		if b != "" && b != "HEAD" {
 			branch = b
 		}
 	}
 
-	if out, err := exec.CommandContext(ctx, "git", "-C", dir, "status", "--porcelain").Output(); err == nil {
+	stCmd := exec.CommandContext(ctx, "git", "-C", dir, "status", "--porcelain")
+	hideCmdWindow(stCmd)
+	if out, err := stCmd.Output(); err == nil {
 		seen := make(map[string]struct{})
 		for _, line := range strings.Split(string(out), "\n") {
 			line = strings.TrimRight(line, "\r")

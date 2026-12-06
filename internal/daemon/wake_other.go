@@ -10,3 +10,5 @@ import (
 func configureDetachedCmd(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 }
+
+func hideCmdWindow(_ *exec.Cmd) {}

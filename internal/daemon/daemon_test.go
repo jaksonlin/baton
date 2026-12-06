@@ -3,7 +3,9 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -376,4 +378,88 @@ func TestDaemonUnconfiguredToPairedFlow(t *testing.T) {
 
 type webStatusSnapshot struct {
 	Status string
+}
+
+func TestLogFileRotateAndReadTail(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "baton.log")
+
+	// Seed an oversized (>2 MiB) log file to verify single-backup rotation.
+	big := make([]byte, maxLogBytes+128)
+	for i := range big {
+		big[i] = 'A'
+	}
+	if err := os.WriteFile(logPath, big, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	f, resolved, err := OpenLogFile(logPath)
+	if err != nil {
+		t.Fatalf("OpenLogFile failed: %v", err)
+	}
+	if resolved != logPath {
+		t.Fatalf("resolved = %q, want %q", resolved, logPath)
+	}
+	for i := 1; i <= 10; i++ {
+		fmt.Fprintf(f, "line-%02d ok\n", i)
+	}
+	_ = f.Close()
+
+	if _, err := os.Stat(logPath + ".1"); err != nil {
+		t.Fatalf("expected rotated backup %s.1: %v", logPath, err)
+	}
+	tail, err := ReadLogTail(logPath, 3)
+	if err != nil {
+		t.Fatalf("ReadLogTail failed: %v", err)
+	}
+	if tail != "line-08 ok\nline-09 ok\nline-10 ok\n" {
+		t.Fatalf("unexpected tail:\n%q", tail)
+	}
+
+	// Verify /api/logs on a running unconfigured Daemon returns written log content.
+	f2, _, err := OpenLogFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f2.Close()
+
+	d := New(config.ClientConfig{ListenAddr: "127.0.0.1:0"}, nil, "test", log.New(f2, "", 0))
+	d.SetLogPath(logPath)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() { errCh <- d.ServeListener(ctx, ln) }()
+
+	addr := ln.Addr().String()
+	for i := 0; i < 40; i++ {
+		if _, ok := CheckHealth(addr); ok {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	res, err := http.Get("http://" + addr + "/api/logs?lines=5")
+	if err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/logs failed: %v %v", err, res)
+	}
+	var out struct {
+		LogPath string `json:"log_path"`
+		Content string `json:"content"`
+	}
+	_ = json.NewDecoder(res.Body).Decode(&out)
+	_ = res.Body.Close()
+	if out.LogPath != logPath || !strings.Contains(out.Content, "baton daemon listening") {
+		t.Fatalf("unexpected /api/logs response: %+v", out)
+	}
+
+	cancel()
+	if err := <-errCh; err != nil {
+		t.Fatalf("daemon exited with error: %v", err)
+	}
 }

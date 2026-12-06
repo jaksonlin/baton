@@ -48,6 +48,11 @@ func DefaultConfigPath() string {
 	return filepath.Join(home, ".baton", "config.toml")
 }
 
+// DefaultLogPath returns ~/.baton/baton.log.
+func DefaultLogPath() string {
+	return filepath.Join(filepath.Dir(DefaultConfigPath()), "baton.log")
+}
+
 // LoadClientConfig parses a TOML config file and fills OS-specific defaults.
 func LoadClientConfig(path string) (ClientConfig, error) {
 	if strings.TrimSpace(path) == "" {

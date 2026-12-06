@@ -60,9 +60,18 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	logger := log.New(os.Stderr, "", log.LstdFlags)
+	logWriter := os.Stderr
+	logFile, logPath, logErr := daemon.OpenLogFile(config.DefaultLogPath())
+	if logErr == nil {
+		defer logFile.Close()
+		logWriter = logFile
+	}
+	logger := log.New(logWriter, "", log.LstdFlags)
 	d := daemon.New(cfg, client, version, logger)
 	d.SetConfigPath(*cfgPath)
+	if logPath != "" {
+		d.SetLogPath(logPath)
+	}
 
 	if client == nil {
 		go openSetupWhenReady(ctx, cfg.ListenAddr)

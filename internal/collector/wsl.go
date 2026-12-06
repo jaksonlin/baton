@@ -21,6 +21,7 @@ func DiscoverRunningWSLDistros() []string {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, "wsl.exe", "-l", "--running", "-q")
+	hideCmdWindow(cmd)
 	cmd.Env = append(os.Environ(), "WSL_UTF8=1")
 	out, err := cmd.Output()
 	if err != nil {

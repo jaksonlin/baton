@@ -228,9 +228,18 @@ func runDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) err
 			return err
 		}
 	}
-	logger := log.New(stderr, "", log.LstdFlags)
+	var logWriter io.Writer = stderr
+	logFile, logPath, logErr := daemon.OpenLogFile(config.DefaultLogPath())
+	if logErr == nil {
+		defer logFile.Close()
+		logWriter = io.MultiWriter(stderr, logFile)
+	}
+	logger := log.New(logWriter, "", log.LstdFlags)
 	d := daemon.New(cfg, client, version, logger)
 	d.SetConfigPath(*cfgPath)
+	if logPath != "" {
+		d.SetLogPath(logPath)
+	}
 	if configured {
 		fmt.Fprintf(stdout, "baton daemon listening on http://%s (UI + /mcp + /health + sync)\n", cfg.ListenAddr)
 	} else {
