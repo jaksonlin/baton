@@ -45,6 +45,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		err = runServe(ctx, args[1:], stdout, stderr)
 	case "daemon":
 		err = runDaemon(ctx, args[1:], stdout, stderr)
+	case "pair":
+		err = runPair(ctx, args[1:], stdout, stderr)
 	case "sync":
 		err = runSync(ctx, args[1:], stdout, stderr)
 	case "ingest":
@@ -80,6 +82,7 @@ Usage:
 Commands:
   serve     Start cloud encrypted RPC server + async digest worker
   daemon    Start unified local client (sync + Web UI + /mcp + /health)
+  pair      Pair this device with a Baton server using a code or invite URI
   sync      Start local background watcher + briefing sync
   ingest    Push one sanitized turn directly (hook helper for external CLIs)
   mcp       Start local stdio MCP server for Antigravity / Cursor

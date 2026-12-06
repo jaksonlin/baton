@@ -262,7 +262,7 @@ func trayWndProc(hwnd windows.Handle, msg uint32, wParam, lParam uintptr) uintpt
 		switch uint32(lParam) {
 		case wmLButtonDblClk:
 			if t != nil {
-				_ = daemon.OpenBrowser(t.console)
+				_ = daemon.OpenBrowser(consoleURLForStatus(t.console, t.daemon.Status()))
 			}
 		case wmRButtonUp:
 			if t != nil {
@@ -279,7 +279,7 @@ func trayWndProc(hwnd windows.Handle, msg uint32, wParam, lParam uintptr) uintpt
 		if t != nil {
 			switch uint32(wParam & 0xFFFF) {
 			case cmdOpenUI:
-				_ = daemon.OpenBrowser(t.console)
+				_ = daemon.OpenBrowser(consoleURLForStatus(t.console, t.daemon.Status()))
 			case cmdDetectTools:
 				go t.detectAndShowDialog()
 			case cmdSyncNow:
@@ -329,7 +329,11 @@ func (t *winTray) showMenu() {
 	appendMenuItem(menuHandle, mfString|mfGrayed, 0, formatTrayStatus(st))
 	appendMenuItem(menuHandle, mfString|mfGrayed, 0, formatTraySourcesLine(st))
 	_, _, _ = procAppendMenuW.Call(menuHandle, mfSeparator, 0, 0)
-	appendMenuItem(menuHandle, mfString, cmdOpenUI, "打开控制台 (127.0.0.1)")
+	openLabel := "打开控制台 (127.0.0.1)"
+	if st.Status == "unconfigured" {
+		openLabel = "打开首次配对向导..."
+	}
+	appendMenuItem(menuHandle, mfString, cmdOpenUI, openLabel)
 	appendMenuItem(menuHandle, mfString, cmdDetectTools, "探测本机 AI 工具...")
 	appendMenuItem(menuHandle, mfString, cmdSyncNow, "立即同步")
 	_, _, _ = procAppendMenuW.Call(menuHandle, mfSeparator, 0, 0)

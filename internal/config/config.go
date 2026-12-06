@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -69,6 +70,29 @@ func LoadClientConfig(path string) (ClientConfig, error) {
 		return ClientConfig{}, fmt.Errorf("config %q: device_token is required", path)
 	}
 	return cfg, nil
+}
+
+// LoadClientConfigOptional loads TOML if present and reports whether server_url, server_pubkey, and device_token are all populated.
+// When the config file does not exist yet, it returns default-populated ClientConfig with configured=false and err=nil.
+func LoadClientConfigOptional(path string) (ClientConfig, bool, error) {
+	if strings.TrimSpace(path) == "" {
+		path = DefaultConfigPath()
+	}
+	path = ExpandHome(path)
+
+	var cfg ClientConfig
+	if _, err := toml.DecodeFile(path, &cfg); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			cfg.ApplyDefaults()
+			return cfg, false, nil
+		}
+		return ClientConfig{}, false, fmt.Errorf("load config %q: %w", path, err)
+	}
+	cfg.ApplyDefaults()
+	configured := strings.TrimSpace(cfg.ServerURL) != "" &&
+		strings.TrimSpace(cfg.ServerPubKey) != "" &&
+		strings.TrimSpace(cfg.DeviceToken) != ""
+	return cfg, configured, nil
 }
 
 // ApplyDefaults populates missing local paths and expands "~/" prefixes.

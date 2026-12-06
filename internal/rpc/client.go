@@ -52,6 +52,26 @@ func NewClient(serverURL, serverPubB64, deviceToken string, httpClient *http.Cli
 
 // Call encrypts reqBody, transmits it to POST /api/v1/rpc, verifies the server's response AEAD, and decodes respOut.
 func (c *Client) Call(ctx context.Context, op string, reqBody any, respOut any) error {
+	return callEncryptedRPC(ctx, c.baseURL, c.serverPub, c.deviceToken, op, reqBody, respOut, c.httpClient, c.now)
+}
+
+func callEncryptedRPC(
+	ctx context.Context,
+	baseURL string,
+	serverPub *ecdh.PublicKey,
+	deviceToken string,
+	op string,
+	reqBody any,
+	respOut any,
+	httpClient *http.Client,
+	nowFn func() time.Time,
+) error {
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 30 * time.Second}
+	}
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
 	var bodyRaw json.RawMessage
 	if reqBody != nil {
 		b, err := json.Marshal(reqBody)
@@ -64,13 +84,13 @@ func (c *Client) Call(ctx context.Context, op string, reqBody any, respOut any) 
 	reqID := domain.NewULID()
 	payload := crypto.RequestPayload{
 		V:           crypto.ProtocolVersion,
-		TS:          c.now().Unix(),
+		TS:          nowFn().Unix(),
 		ReqID:       reqID,
-		DeviceToken: c.deviceToken,
+		DeviceToken: deviceToken,
 		Op:          op,
 		Body:        bodyRaw,
 	}
-	env, keys, err := crypto.SealRequest(c.serverPub, payload)
+	env, keys, err := crypto.SealRequest(serverPub, payload)
 	if err != nil {
 		return err
 	}
@@ -79,13 +99,13 @@ func (c *Client) Call(ctx context.Context, op string, reqBody any, respOut any) 
 		return err
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/v1/rpc", bytes.NewReader(wireBytes))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(baseURL, "/")+"/api/v1/rpc", bytes.NewReader(wireBytes))
 	if err != nil {
 		return err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
-	httpResp, err := c.httpClient.Do(httpReq)
+	httpResp, err := httpClient.Do(httpReq)
 	if err != nil {
 		return err
 	}

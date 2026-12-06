@@ -8,7 +8,17 @@ import (
 	"baton/internal/web"
 )
 
+func consoleURLForStatus(base string, st web.SyncStatus) string {
+	if st.Status == "unconfigured" {
+		return base + "/#setup"
+	}
+	return base
+}
+
 func formatTraySourcesLine(st web.SyncStatus) string {
+	if st.Status == "unconfigured" {
+		return "尚未连接服务器 (请先完成配对)"
+	}
 	if len(st.ActiveSources) == 0 {
 		return "未探测到 AI 工具 (点下方探测)"
 	}

@@ -36,6 +36,8 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	llmKey := fs.String("llm-api-key", os.Getenv("BATON_LLM_API_KEY"), "Optional LLM API key for async digest")
 	llmModel := fs.String("llm-model", envOr("BATON_LLM_MODEL", "gpt-4o-mini"), "Model name for async digest")
 	debounceStr := fs.String("digest-debounce", envOr("BATON_DIGEST_DEBOUNCE", "60s"), "Idle debounce duration per session")
+	pairCodeFlag := fs.String("pair-code", envOr("BATON_PAIR_CODE", ""), "Optional initial one-time pairing code (min 6 chars)")
+	pairTTLStr := fs.String("pair-ttl", envOr("BATON_PAIR_TTL", "10m"), "TTL for auto-issued pairing code")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -43,6 +45,10 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	debounce, err := time.ParseDuration(*debounceStr)
 	if err != nil || debounce <= 0 {
 		debounce = 60 * time.Second
+	}
+	pairTTL, err := time.ParseDuration(*pairTTLStr)
+	if err != nil || pairTTL <= 0 {
+		pairTTL = 10 * time.Minute
 	}
 
 	priv, err := crypto.LoadOrCreateServerKey(*keyPath)
@@ -72,12 +78,42 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		return err
 	}
 
+	pubKeyB64 := crypto.EncodePublicKey(priv.PublicKey())
+	pubFP := rpc.PubKeyFingerprint(priv.PublicKey())
+
+	var issuedCode string
+	var issuedExp time.Time
+	if strings.TrimSpace(*pairCodeFlag) != "" {
+		issuedCode, issuedExp, err = rpcSrv.SetExplicitPairingCode(*pairCodeFlag, pairTTL)
+		if err != nil {
+			return err
+		}
+	} else if devs, err := st.ListDevices(ctx); err == nil {
+		activeCount := 0
+		for _, d := range devs {
+			if !d.IsRevoked() {
+				activeCount++
+			}
+		}
+		if activeCount == 0 {
+			issuedCode, issuedExp, _ = rpcSrv.IssueBootstrapPairing(pairTTL)
+		}
+	}
+
 	llmState := "disabled (FTS5-only fallback)"
 	if strings.TrimSpace(*llmKey) != "" {
 		llmState = "enabled (" + *llmModel + ")"
 	}
 	fmt.Fprintf(stdout, "baton serve listening on %s\n", ln.Addr().String())
-	fmt.Fprintf(stdout, "server_pubkey=%s\n", crypto.EncodePublicKey(priv.PublicKey()))
+	fmt.Fprintf(stdout, "server_pubkey=%s\npubkey_fp=%s\n", pubKeyB64, pubFP)
+	if issuedCode != "" {
+		fmt.Fprintf(stdout, "pair_code=%s (expires %s)\n", issuedCode, issuedExp.Format(time.RFC3339))
+		if host, port, err := net.SplitHostPort(ln.Addr().String()); err == nil {
+			if host != "" && host != "0.0.0.0" && host != "::" && host != "[::]" {
+				fmt.Fprintf(stdout, "pair_uri=%s\n", rpc.BuildPairURI("http://"+net.JoinHostPort(host, port), pubKeyB64, issuedCode))
+			}
+		}
+	}
 	fmt.Fprintf(stdout, "db=%s digest_llm=%s\n", *dbPath, llmState)
 
 	httpSrv := &http.Server{
@@ -170,7 +206,7 @@ func runDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		return err
 	}
 
-	cfg, err := config.LoadClientConfig(*cfgPath)
+	cfg, configured, err := config.LoadClientConfigOptional(*cfgPath)
 	if err != nil {
 		return err
 	}
@@ -185,14 +221,21 @@ func runDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		return nil
 	}
 
-	client, err := rpc.NewClient(cfg.ServerURL, cfg.ServerPubKey, cfg.DeviceToken, nil)
-	if err != nil {
-		return err
+	var client *rpc.Client
+	if configured {
+		client, err = rpc.NewClient(cfg.ServerURL, cfg.ServerPubKey, cfg.DeviceToken, nil)
+		if err != nil {
+			return err
+		}
 	}
 	logger := log.New(stderr, "", log.LstdFlags)
 	d := daemon.New(cfg, client, version, logger)
 	d.SetConfigPath(*cfgPath)
-	fmt.Fprintf(stdout, "baton daemon listening on http://%s (UI + /mcp + /health + sync)\n", cfg.ListenAddr)
+	if configured {
+		fmt.Fprintf(stdout, "baton daemon listening on http://%s (UI + /mcp + /health + sync)\n", cfg.ListenAddr)
+	} else {
+		fmt.Fprintf(stdout, "baton daemon waiting for initial pairing on http://%s/#setup\n", cfg.ListenAddr)
+	}
 	return d.Run(ctx)
 }
 

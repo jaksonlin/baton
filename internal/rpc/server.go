@@ -21,11 +21,12 @@ type DigestNotifier interface {
 	Notify(deviceID, sessionID string, newCount int)
 }
 
-// Server exposes /health and the fully encrypted POST /api/v1/rpc endpoint.
+// Server exposes /health, public key discovery, and the encrypted POST /api/v1/rpc endpoint.
 type Server struct {
 	store      *store.Store
 	serverPriv *ecdh.PrivateKey
 	replay     *crypto.ReplayCache
+	pairing    *PairingManager
 	digest     DigestNotifier
 	now        func() time.Time
 }
@@ -39,16 +40,20 @@ func NewServer(st *store.Store, serverPriv *ecdh.PrivateKey, replay *crypto.Repl
 		store:      st,
 		serverPriv: serverPriv,
 		replay:     replay,
+		pairing:    NewPairingManager(),
 		digest:     digester,
 		now:        func() time.Time { return time.Now().UTC() },
 	}
 }
 
-// Handler returns the minimal HTTP router exposing only /health and /api/v1/rpc.
+// Handler returns the minimal HTTP router exposing /health, /api/v1/pubkey, and /api/v1/rpc.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("GET /api/v1/pubkey", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, s.PubKeyInfo())
 	})
 	mux.HandleFunc("POST /api/v1/rpc", s.handleRPC)
 	return mux
@@ -85,14 +90,29 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) dispatch(ctx context.Context, req crypto.RequestPayload) crypto.ResponsePayload {
+	var data any
+	var opErr error
+	if req.Op == OpPairClaim {
+		data, opErr = s.opPairClaim(ctx, req.Body)
+		if opErr != nil {
+			return crypto.ResponsePayload{OK: false, Error: opErr.Error()}
+		}
+		rawData, err := json.Marshal(data)
+		if err != nil {
+			return crypto.ResponsePayload{OK: false, Error: err.Error()}
+		}
+		return crypto.ResponsePayload{OK: true, Data: rawData}
+	}
+
 	dev, err := s.store.AuthenticateDevice(ctx, req.DeviceToken)
 	if err != nil {
 		return crypto.ResponsePayload{OK: false, Error: "unauthorized device token"}
 	}
 
-	var data any
-	var opErr error
 	switch req.Op {
+	case OpPairCreate:
+		_ = s.store.TouchDevice(ctx, dev.ID, "", s.now())
+		data, opErr = s.opPairCreate(req.Body)
 	case OpSyncTurns:
 		data, opErr = s.opSyncTurns(ctx, dev, req.Body)
 	case OpBriefingGet:

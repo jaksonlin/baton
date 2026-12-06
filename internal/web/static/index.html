@@ -16,6 +16,7 @@
       <span class="badge muted clickable" id="sources-badge" title="点击查看与配置本机探测工具" hidden></span>
     </div>
     <nav class="tabs" id="nav-tabs">
+      <button data-page="setup" id="nav-setup-tab" hidden>首次配对</button>
       <button data-page="overview" class="active">概览</button>
       <button data-page="task">任务时间线</button>
       <button data-page="memories">记忆与纠偏</button>
@@ -27,6 +28,30 @@
   </header>
 
   <main class="container">
+    <section id="page-setup" class="page">
+      <div class="section-head">
+        <h2>首次连接 Baton 服务器</h2>
+      </div>
+      <form id="pair-setup-form" class="card form-grid">
+        <div class="muted">只需输入服务器地址（如 WireGuard 内网 <code>http://10.66.66.1:8080</code>）和服务端打印的一次性配对码，或直接粘贴 <code>baton://pair?...</code> 邀请串。协商过程全链路采用 X25519 + XChaCha20 加密，配置将自动保存。</div>
+        <label>快速方式：粘贴完整邀请串（可选）</label>
+        <input id="pair-invite" placeholder="baton://pair?url=http://10.66.66.1:8080&pub=...&code=XXXX-XXXX">
+        <label>或分步填写：服务器地址</label>
+        <div class="row">
+          <input id="pair-server-url" style="flex:1;min-width:240px" placeholder="http://10.66.66.1:8080">
+          <button type="button" id="btn-pair-probe" class="btn">探测服务器</button>
+        </div>
+        <div id="pair-fp-box" class="muted" hidden></div>
+        <div class="row">
+          <input id="pair-code" placeholder="一次性配对码 (如 7K4M-9P2Q)">
+          <input id="pair-device-name" placeholder="本机名称 (留空自动取主机名)">
+        </div>
+        <div class="row end">
+          <button type="submit" id="btn-pair-submit" class="btn primary">协商配对并启动同步</button>
+        </div>
+      </form>
+    </section>
+
     <section id="page-overview" class="page active">
       <div class="section-head">
         <h2>名下设备</h2>
@@ -112,6 +137,20 @@
         <div class="row" style="justify-content:space-between">
           <span class="muted" id="discover-cfg-path"></span>
           <button type="button" id="btn-save-sources" class="btn primary">保存配置并立即同步</button>
+        </div>
+      </div>
+
+      <div class="card form-grid" id="pair-invite-card">
+        <div class="row" style="justify-content:space-between">
+          <div>
+            <strong>配对新设备（生成一次性配对码）</strong>
+            <div class="muted">在另一台电脑双击 <code>baton-tray.exe</code> 后，填下面地址 + 配对码或直接粘贴邀请串即可接入。</div>
+          </div>
+          <button type="button" id="btn-create-invite" class="btn primary">生成 10 分钟配对码</button>
+        </div>
+        <div id="pair-invite-out" class="stack" hidden>
+          <div class="muted" id="pair-invite-meta"></div>
+          <pre id="pair-invite-uri"></pre>
         </div>
       </div>
 

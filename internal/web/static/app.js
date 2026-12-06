@@ -3,6 +3,7 @@ const state = {
   tasks: [],
   selectedTaskId: "",
   memories: [],
+  probedPubKey: "",
 };
 
 function esc(s) {
@@ -53,21 +54,29 @@ async function refreshStatus() {
     const dot = document.getElementById("sync-dot");
     const txt = document.getElementById("sync-status-text");
     const wsl = document.getElementById("wsl-badge");
+    const setupTab = document.getElementById("nav-setup-tab");
 
-    if (st.status === "ui-only") {
+    if (st.status === "unconfigured") {
       dot.className = "dot warn";
-      txt.textContent = "仅控制台模式";
-    } else if (st.syncing) {
-      dot.className = "dot warn";
-      txt.textContent = "同步中...";
-    } else if (st.last_error) {
-      dot.className = "dot err";
-      txt.textContent = `离线重试: ${st.last_error}`;
+      txt.textContent = "待配对";
+      if (setupTab) setupTab.hidden = false;
     } else {
-      dot.className = "dot ok";
-      txt.textContent = st.last_sync_at
-        ? `已同步 (累计推送 ${st.total_pushed})`
-        : "就绪";
+      if (setupTab) setupTab.hidden = true;
+      if (st.status === "ui-only") {
+        dot.className = "dot warn";
+        txt.textContent = "仅控制台模式";
+      } else if (st.syncing) {
+        dot.className = "dot warn";
+        txt.textContent = "同步中...";
+      } else if (st.last_error) {
+        dot.className = "dot err";
+        txt.textContent = `离线重试: ${st.last_error}`;
+      } else {
+        dot.className = "dot ok";
+        txt.textContent = st.last_sync_at
+          ? `已同步 (累计推送 ${st.total_pushed})`
+          : "就绪";
+      }
     }
     if (st.wsl_distros && st.wsl_distros.length > 0) {
       wsl.hidden = false;
@@ -84,7 +93,10 @@ async function refreshStatus() {
         srcs.hidden = true;
       }
     }
-  } catch (_) {}
+    return st;
+  } catch (_) {
+    return null;
+  }
 }
 
 document.getElementById("btn-sync").addEventListener("click", async () => {
@@ -439,10 +451,113 @@ document.getElementById("btn-save-sources")?.addEventListener("click", async () 
 
 document.getElementById("sources-badge")?.addEventListener("click", () => switchPage("devices"));
 
-refreshStatus();
-if (window.location.hash === "#devices") {
-  switchPage("devices");
-} else {
-  loadOverview();
+async function probePairServer(inputVal) {
+  const fpBox = document.getElementById("pair-fp-box");
+  const btn = document.getElementById("btn-pair-probe");
+  const val = String(inputVal ?? "").trim();
+  if (!val) {
+    toast("请先输入服务器地址或邀请串");
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api("/api/pair/probe", {
+      method: "POST",
+      body: JSON.stringify({ input: val }),
+    });
+    state.probedPubKey = res.server_pubkey || "";
+    const urlInput = document.getElementById("pair-server-url");
+    const codeInput = document.getElementById("pair-code");
+    const nameInput = document.getElementById("pair-device-name");
+    if (urlInput && res.server_url) urlInput.value = res.server_url;
+    if (codeInput && res.code) codeInput.value = res.code;
+    if (nameInput && !nameInput.value && res.hostname) nameInput.value = res.hostname;
+    if (fpBox) {
+      fpBox.hidden = false;
+      fpBox.textContent = `已验证服务端公钥指纹: ${res.fingerprint}`;
+    }
+    toast("已连上服务器并拿到公钥");
+  } catch (e) {
+    state.probedPubKey = "";
+    if (fpBox) fpBox.hidden = true;
+    toast(e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
-setInterval(refreshStatus, 5000);
+
+document.getElementById("btn-pair-probe")?.addEventListener("click", () => {
+  const inv = document.getElementById("pair-invite")?.value?.trim();
+  const srv = document.getElementById("pair-server-url")?.value?.trim();
+  probePairServer(inv || srv);
+});
+
+document.getElementById("pair-invite")?.addEventListener("input", (ev) => {
+  const v = ev.target.value.trim();
+  if (v.startsWith("baton://pair?")) probePairServer(v);
+});
+
+document.getElementById("pair-setup-form")?.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const btn = document.getElementById("btn-pair-submit");
+  const invite = document.getElementById("pair-invite")?.value?.trim() || "";
+  const serverURL = document.getElementById("pair-server-url")?.value?.trim() || "";
+  const code = document.getElementById("pair-code")?.value?.trim() || "";
+  const deviceName = document.getElementById("pair-device-name")?.value?.trim() || "";
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api("/api/pair/complete", {
+      method: "POST",
+      body: JSON.stringify({
+        invite,
+        server_url: serverURL,
+        server_pubkey: state.probedPubKey,
+        code,
+        device_name: deviceName,
+      }),
+    });
+    toast(`配对成功 (${res.device.id})，正在开启本机同步`);
+    await refreshStatus();
+    switchPage("devices");
+    if (res.discovery) renderDiscovery(res.discovery);
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+document.getElementById("btn-create-invite")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btn-create-invite");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api("/api/pair/create", { method: "POST", body: "{}" });
+    const out = document.getElementById("pair-invite-out");
+    const meta = document.getElementById("pair-invite-meta");
+    const uri = document.getElementById("pair-invite-uri");
+    if (out) out.hidden = false;
+    if (meta) {
+      meta.textContent = `一次性配对码: ${res.code} · 公钥指纹: ${res.fingerprint} · 过期: ${new Date(res.expires_at).toLocaleTimeString()}`;
+    }
+    if (uri) uri.textContent = res.pair_uri || "";
+    toast(`已生成配对码 ${res.code}`);
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+(async function init() {
+  const st = await refreshStatus();
+  if (st && st.status === "unconfigured") {
+    switchPage("setup");
+  } else if (window.location.hash === "#devices") {
+    switchPage("devices");
+  } else if (window.location.hash === "#setup") {
+    switchPage("setup");
+  } else {
+    loadOverview();
+  }
+  setInterval(refreshStatus, 5000);
+})();

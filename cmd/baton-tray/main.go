@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"baton/internal/config"
 	"baton/internal/daemon"
@@ -27,9 +28,9 @@ func main() {
 		os.Exit(2)
 	}
 
-	cfg, err := config.LoadClientConfig(*cfgPath)
+	cfg, configured, err := config.LoadClientConfigOptional(*cfgPath)
 	if err != nil {
-		msg := fmt.Sprintf("无法加载配置文件：\n%v\n\n请先创建或检查 %s", err, *cfgPath)
+		msg := fmt.Sprintf("配置文件格式有误：\n%v\n\n请检查或备份删除 %s 后重开。", err, *cfgPath)
 		showErrorDialog("Baton 启动失败", msg)
 		os.Exit(2)
 	}
@@ -37,16 +38,23 @@ func main() {
 		cfg.ListenAddr = strings.TrimSpace(*listenFlag)
 	}
 
-	// Single-instance check: if Baton is already running locally, open the console and exit cleanly.
-	if _, ok := daemon.CheckHealth(cfg.ListenAddr); ok {
-		_ = daemon.OpenBrowser("http://" + cfg.ListenAddr)
+	// Single-instance check: if Baton is already running locally, open the console (or setup wizard) and exit cleanly.
+	if st, ok := daemon.CheckHealth(cfg.ListenAddr); ok {
+		target := "http://" + cfg.ListenAddr
+		if st != nil && st.Status == "unconfigured" {
+			target += "/#setup"
+		}
+		_ = daemon.OpenBrowser(target)
 		return
 	}
 
-	client, err := rpc.NewClient(cfg.ServerURL, cfg.ServerPubKey, cfg.DeviceToken, nil)
-	if err != nil {
-		showErrorDialog("Baton 配置错误", err.Error())
-		os.Exit(2)
+	var client *rpc.Client
+	if configured {
+		client, err = rpc.NewClient(cfg.ServerURL, cfg.ServerPubKey, cfg.DeviceToken, nil)
+		if err != nil {
+			showErrorDialog("Baton 配置错误", err.Error())
+			os.Exit(2)
+		}
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -56,13 +64,40 @@ func main() {
 	d := daemon.New(cfg, client, version, logger)
 	d.SetConfigPath(*cfgPath)
 
+	if client == nil {
+		go openSetupWhenReady(ctx, cfg.ListenAddr)
+	}
+
 	if err := runTray(ctx, stop, d, cfg); err != nil {
 		showErrorDialog("Baton 运行错误", err.Error())
 		os.Exit(2)
 	}
 }
 
+func openSetupWhenReady(ctx context.Context, listenAddr string) {
+	ticker := time.NewTicker(60 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.NewTimer(4 * time.Second)
+	defer deadline.Stop()
+	for {
+		if _, ok := daemon.CheckHealth(listenAddr); ok {
+			_ = daemon.OpenBrowser("http://" + listenAddr + "/#setup")
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-deadline.C:
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
 func formatTrayStatus(st web.SyncStatus) string {
+	if st.Status == "unconfigured" {
+		return "状态: 待配对 (点击打开配对向导)"
+	}
 	if st.Syncing {
 		return "状态: 同步中..."
 	}

@@ -151,3 +151,23 @@ func TestSaveAndReloadClientConfig(t *testing.T) {
 		t.Fatalf("unexpected reloaded zcode extra_dirs: %v", zDirs)
 	}
 }
+
+func TestLoadClientConfigOptionalMissingAndIncomplete(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "does-not-exist.toml")
+	cfg, configured, err := LoadClientConfigOptional(missing)
+	if err != nil {
+		t.Fatalf("unexpected err for missing config: %v", err)
+	}
+	if configured || cfg.ListenAddr != "127.0.0.1:7788" {
+		t.Fatalf("expected unconfigured default config, got configured=%v cfg=%+v", configured, cfg)
+	}
+
+	partial := filepath.Join(t.TempDir(), "partial.toml")
+	if err := os.WriteFile(partial, []byte("server_url = \"http://10.66.66.1:8080\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, configured, err = LoadClientConfigOptional(partial)
+	if err != nil || configured {
+		t.Fatalf("expected configured=false err=nil for partial config, got configured=%v err=%v", configured, err)
+	}
+}

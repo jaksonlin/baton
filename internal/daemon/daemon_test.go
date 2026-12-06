@@ -208,3 +208,172 @@ func TestDaemonUnifiedSyncWebAndMCP(t *testing.T) {
 		t.Fatalf("daemon exited with error: %v", err)
 	}
 }
+
+func TestDaemonUnconfiguredToPairedFlow(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(filepath.Join(t.TempDir(), "baton.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	priv, err := crypto.LoadOrCreateServerKey(filepath.Join(t.TempDir(), "server.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rpcEngine := rpc.NewServer(st, priv, nil, nil)
+	code, _, err := rpcEngine.IssueBootstrapPairing(10 * time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rpcSrv := httptest.NewServer(rpcEngine.Handler())
+	defer rpcSrv.Close()
+
+	localDir := t.TempDir()
+	agLog := filepath.Join(localDir, "ag", "brain", "conv-pair", ".system_generated", "logs", "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(agLog), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(agLog, []byte(strings.Join([]string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-06T03:10:00Z","content":"<USER_REQUEST>\nPAIRED_SYNC_MARKER 自动配对测试\n</USER_REQUEST>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-06T03:10:05Z","content":"配对后立即完成首次加密同步。"}`,
+	}, "\n")+"\n"), 0o644)
+
+	disableWSL := false
+	enableSource := true
+	cfgPath := filepath.Join(localDir, "config.toml")
+	cfg := config.ClientConfig{
+		ListenAddr:            "127.0.0.1:0",
+		BriefingPath:          filepath.Join(localDir, "briefing.md"),
+		CursorsPath:           filepath.Join(localDir, "cursors.json"),
+		AntigravityDir:        filepath.Join(localDir, "ag"),
+		CursorProjectsDir:     filepath.Join(localDir, "cur"),
+		AutoDiscoverWSL:       &disableWSL,
+		DisableDefaultSources: true,
+		Sources: map[string]config.SourceConfig{
+			"antigravity": {Enabled: &enableSource},
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	d := New(cfg, nil, "test", nil)
+	d.SetConfigPath(cfgPath)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	errCh := make(chan error, 1)
+	go func() { errCh <- d.ServeListener(ctx, ln) }()
+
+	var hs *webStatusSnapshot
+	var ok bool
+	for i := 0; i < 40; i++ {
+		if stRes, hok := CheckHealth(addr); hok {
+			hs = &webStatusSnapshot{Status: stRes.Status}
+			ok = true
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !ok || hs.Status != "unconfigured" {
+		t.Fatalf("expected unconfigured health status, ok=%v hs=%+v", ok, hs)
+	}
+
+	// /mcp returns 503 while unconfigured.
+	preMCP, err := http.Post("http://"+addr+"/mcp", "application/json", strings.NewReader(`{}`))
+	if err != nil || preMCP.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 on /mcp while unconfigured, got %v %v", err, preMCP)
+	}
+	_ = preMCP.Body.Close()
+
+	// Probe server URL & complete pairing.
+	probeRes, err := http.Post("http://"+addr+"/api/pair/probe", "application/json",
+		strings.NewReader(`{"input":"`+rpcSrv.URL+`"}`))
+	if err != nil || probeRes.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/pair/probe failed: %v %v", err, probeRes)
+	}
+	var probeOut struct {
+		ServerPubKey string `json:"server_pubkey"`
+		Fingerprint  string `json:"fingerprint"`
+	}
+	_ = json.NewDecoder(probeRes.Body).Decode(&probeOut)
+	_ = probeRes.Body.Close()
+	if probeOut.ServerPubKey == "" || probeOut.Fingerprint == "" {
+		t.Fatalf("unexpected probe response: %+v", probeOut)
+	}
+
+	compBody, _ := json.Marshal(map[string]any{
+		"server_url":    rpcSrv.URL,
+		"server_pubkey": probeOut.ServerPubKey,
+		"code":          code,
+		"device_name":   "Paired Win Box",
+	})
+	compRes, err := http.Post("http://"+addr+"/api/pair/complete", "application/json", strings.NewReader(string(compBody)))
+	if err != nil || compRes.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/pair/complete failed: %v %v", err, compRes)
+	}
+	_ = compRes.Body.Close()
+
+	savedCfg, err := config.LoadClientConfig(cfgPath)
+	if err != nil || savedCfg.ServerURL != rpcSrv.URL || !strings.HasPrefix(savedCfg.DeviceToken, "bt_dev_") {
+		t.Fatalf("saved config.toml invalid: err=%v cfg=%+v", err, savedCfg)
+	}
+	if stNow, okNow := CheckHealth(addr); !okNow || stNow.Status != "ok" {
+		t.Fatalf("expected status ok immediately after pairing, got ok=%v st=%+v", okNow, stNow)
+	}
+
+	// Wait briefly for woken syncLoop to push initial turn, then query /mcp without daemon restart.
+	var synced bool
+	for i := 0; i < 40; i++ {
+		mcpRes, err := http.Post("http://"+addr+"/mcp", "application/json",
+			strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"baton_briefing","arguments":{}}}`))
+		if err == nil && mcpRes.StatusCode == http.StatusOK {
+			raw, _ := io.ReadAll(mcpRes.Body)
+			_ = mcpRes.Body.Close()
+			if strings.Contains(string(raw), "PAIRED_SYNC_MARKER") {
+				synced = true
+				break
+			}
+		} else if mcpRes != nil {
+			_ = mcpRes.Body.Close()
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !synced {
+		t.Fatal("expected synced turn in hot-swapped /mcp briefing without restarting daemon")
+	}
+
+	// Create invite for a second device from Web API and claim it directly.
+	invRes, err := http.Post("http://"+addr+"/api/pair/create", "application/json", strings.NewReader(`{}`))
+	if err != nil || invRes.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/pair/create failed: %v %v", err, invRes)
+	}
+	var invOut struct {
+		Code    string `json:"code"`
+		PairURI string `json:"pair_uri"`
+	}
+	_ = json.NewDecoder(invRes.Body).Decode(&invOut)
+	_ = invRes.Body.Close()
+	if invOut.Code == "" || !strings.HasPrefix(invOut.PairURI, "baton://pair?") {
+		t.Fatalf("unexpected /api/pair/create output: %+v", invOut)
+	}
+	u, pub, c, err := rpc.ParsePairURI(invOut.PairURI)
+	if err != nil {
+		t.Fatalf("ParsePairURI failed: %v", err)
+	}
+	if _, err := rpc.ClaimPairing(ctx, u, pub, rpc.PairClaimRequest{Code: c, DeviceName: "Second Device"}, rpcSrv.Client()); err != nil {
+		t.Fatalf("ClaimPairing from generated invite failed: %v", err)
+	}
+
+	cancel()
+	if err := <-errCh; err != nil {
+		t.Fatalf("daemon exited with error: %v", err)
+	}
+}
+
+type webStatusSnapshot struct {
+	Status string
+}

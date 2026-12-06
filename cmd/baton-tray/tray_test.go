@@ -24,6 +24,15 @@ func TestFormatTrayStatus(t *testing.T) {
 func TestTrayDiscoveryFormatting(t *testing.T) {
 	t.Parallel()
 
+	if line := formatTraySourcesLine(web.SyncStatus{Status: "unconfigured"}); !strings.Contains(line, "配对") {
+		t.Fatalf("unexpected unconfigured sources line: %s", line)
+	}
+	if s := formatTrayStatus(web.SyncStatus{Status: "unconfigured"}); !strings.Contains(s, "待配对") {
+		t.Fatalf("unexpected unconfigured status: %s", s)
+	}
+	if u := consoleURLForStatus("http://127.0.0.1:7788", web.SyncStatus{Status: "unconfigured"}); u != "http://127.0.0.1:7788/#setup" {
+		t.Fatalf("unexpected unconfigured console URL: %s", u)
+	}
 	if line := formatTraySourcesLine(web.SyncStatus{}); !strings.Contains(line, "未探测到 AI 工具") {
 		t.Fatalf("unexpected empty sources line: %s", line)
 	}

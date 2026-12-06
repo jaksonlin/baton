@@ -2,6 +2,9 @@
 	handle /api/v1/rpc {
 		reverse_proxy baton:8080
 	}
+	handle /api/v1/pubkey {
+		reverse_proxy baton:8080
+	}
 	handle /health {
 		reverse_proxy baton:8080
 	}

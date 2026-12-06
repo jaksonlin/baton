@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"baton/internal/config"
 	"baton/internal/crypto"
 	"baton/internal/rpc"
 	"baton/internal/store"
@@ -128,5 +129,55 @@ func TestIngestCLIAndHelp(t *testing.T) {
 		if strings.Contains(h.Snippet, "ghp_1234567890") {
 			t.Fatalf("secret ghp_ token leaked into store snippet: %q", h.Snippet)
 		}
+	}
+}
+
+func TestPairCLIFromServerAndInvite(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	tmp := t.TempDir()
+	st, err := store.Open(filepath.Join(tmp, "baton.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	priv, err := crypto.LoadOrCreateServerKey(filepath.Join(tmp, "server.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := rpc.NewServer(st, priv, nil, nil)
+	httpSrv := httptest.NewServer(srv.Handler())
+	defer httpSrv.Close()
+
+	// 1. Pair using --server + --code (auto-fetches pubkey over /api/v1/pubkey).
+	code1, _, err := srv.SetExplicitPairingCode("CUSTOM-99", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg1 := filepath.Join(tmp, "c1.toml")
+	var out, errBuf bytes.Buffer
+	exitCode := run(ctx, []string{"pair", "--config", cfg1, "--server", httpSrv.URL, "--code", code1, "--id", "wsl-ubuntu", "--name", "WSL"}, nil, &out, &errBuf)
+	if exitCode != 0 || !strings.Contains(out.String(), "paired device_id=wsl-ubuntu") {
+		t.Fatalf("baton pair --server/--code failed (exit=%d): out=%s err=%s", exitCode, out.String(), errBuf.String())
+	}
+	loaded1, err := config.LoadClientConfig(cfg1)
+	if err != nil || loaded1.ServerURL != httpSrv.URL || !strings.HasPrefix(loaded1.DeviceToken, "bt_dev_") {
+		t.Fatalf("unexpected c1 config: err=%v cfg=%+v", err, loaded1)
+	}
+
+	// 2. Pair using --invite URI.
+	code2, _, err := srv.SetExplicitPairingCode("INVITE-88", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uri := rpc.BuildPairURI(httpSrv.URL, crypto.EncodePublicKey(priv.PublicKey()), code2)
+	cfg2 := filepath.Join(tmp, "c2.toml")
+	out.Reset()
+	errBuf.Reset()
+	exitCode = run(ctx, []string{"pair", "--config", cfg2, "--invite", uri, "--name", "Mac Studio"}, nil, &out, &errBuf)
+	if exitCode != 0 || !strings.Contains(out.String(), "paired device_id=mac-studio") {
+		t.Fatalf("baton pair --invite failed (exit=%d): out=%s err=%s", exitCode, out.String(), errBuf.String())
 	}
 }

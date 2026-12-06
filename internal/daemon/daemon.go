@@ -15,7 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"baton/internal/collector"
 	"baton/internal/config"
 	"baton/internal/mcp"
 	"baton/internal/rpc"
@@ -25,32 +24,40 @@ import (
 
 // Daemon runs the unified local client: background IDE sync + 127.0.0.1:7788 (Web UI, /mcp, /health).
 type Daemon struct {
-	cfgMu    sync.RWMutex
-	cfg      config.ClientConfig
-	cfgPath  string
-	client   *rpc.Client
-	syncer   *syncer.Syncer
-	mcpSrv   *mcp.Server
-	logger   *log.Logger
-	onStatus func(web.SyncStatus)
+	cfgMu      sync.RWMutex
+	cfg        config.ClientConfig
+	cfgPath    string
+	version    string
+	httpClient *http.Client
+	client     *rpc.Client
+	syncer     *syncer.Syncer
+	mcpSrv     *mcp.Server
+	logger     *log.Logger
+	onStatus   func(web.SyncStatus)
+
+	handlerMu     sync.RWMutex
+	activeHandler http.Handler
 
 	statusMu sync.RWMutex
 	status   web.SyncStatus
 	syncMu   sync.Mutex
+
+	pairedCh chan struct{}
+	pairOnce sync.Once
 
 	bgMu  sync.Mutex
 	bgCtx context.Context
 	bgWG  sync.WaitGroup
 }
 
-// SetConfigPath sets the config.toml path used when persisting UI/tray source updates.
+// SetConfigPath sets the config.toml path used when persisting UI/tray source or pairing updates.
 func (d *Daemon) SetConfigPath(path string) {
 	d.cfgMu.Lock()
 	d.cfgPath = strings.TrimSpace(path)
 	d.cfgMu.Unlock()
 }
 
-// New constructs a unified local Daemon.
+// New constructs a unified local Daemon. If client == nil, Daemon starts in "unconfigured" pairing-wizard mode.
 func New(cfg config.ClientConfig, client *rpc.Client, version string, logger *log.Logger) *Daemon {
 	if strings.TrimSpace(cfg.ListenAddr) == "" {
 		cfg.ListenAddr = "127.0.0.1:7788"
@@ -58,18 +65,34 @@ func New(cfg config.ClientConfig, client *rpc.Client, version string, logger *lo
 	if logger == nil {
 		logger = log.Default()
 	}
-	return &Daemon{
-		cfg:    cfg,
-		client: client,
-		syncer: syncer.NewSyncer(cfg, client, logger),
-		mcpSrv: mcp.NewServer(client, version),
-		logger: logger,
+	initialStatus := "ok"
+	var syn *syncer.Syncer
+	var mcpSrv *mcp.Server
+	if client == nil {
+		initialStatus = "unconfigured"
+	} else {
+		syn = syncer.NewSyncer(cfg, client, logger)
+		mcpSrv = mcp.NewServer(client, version)
+	}
+	d := &Daemon{
+		cfg:      cfg,
+		version:  version,
+		client:   client,
+		syncer:   syn,
+		mcpSrv:   mcpSrv,
+		logger:   logger,
+		pairedCh: make(chan struct{}),
 		status: web.SyncStatus{
-			Status:     "ok",
+			Status:     initialStatus,
 			PID:        os.Getpid(),
 			ListenAddr: cfg.ListenAddr,
 		},
 	}
+	if client != nil {
+		d.pairOnce.Do(func() { close(d.pairedCh) })
+	}
+	d.rebuildHandler()
+	return d
 }
 
 // SetOnStatus registers a callback fired whenever sync status changes (used by tray tooltips).
@@ -93,20 +116,62 @@ func (d *Daemon) Status() web.SyncStatus {
 	return out
 }
 
-// Handler mounts /health, Streamable HTTP /mcp, and the embedded 4-page Web console.
+// Handler mounts /health, Streamable HTTP /mcp, and the embedded local console (rebuilt hot upon pairing).
 func (d *Daemon) Handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		d.handlerMu.RLock()
+		h := d.activeHandler
+		d.handlerMu.RUnlock()
+		h.ServeHTTP(w, r)
+	})
+}
+
+func (d *Daemon) rebuildHandler() {
+	d.cfgMu.RLock()
+	cfg := cloneClientConfig(d.cfg)
+	client := d.client
+	mcpSrv := d.mcpSrv
+	d.cfgMu.RUnlock()
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(d.Status())
 	})
-	mux.Handle("/mcp", d.mcpSrv.HTTPHandler())
-	mux.Handle("/", web.NewHandler(d.client, d.cfg, d))
-	return mux
+	if mcpSrv != nil {
+		mux.Handle("/mcp", mcpSrv.HTTPHandler())
+	} else {
+		mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"尚未配对服务器，请先完成首次连接"}`))
+		})
+	}
+	mux.Handle("/", web.NewHandler(client, cfg, d))
+
+	d.handlerMu.Lock()
+	d.activeHandler = mux
+	d.handlerMu.Unlock()
+}
+
+func (d *Daemon) getSyncer() *syncer.Syncer {
+	d.cfgMu.RLock()
+	s := d.syncer
+	d.cfgMu.RUnlock()
+	return s
 }
 
 // TriggerSync executes one serialized sync pass and updates daemon status.
 func (d *Daemon) TriggerSync(ctx context.Context) (web.SyncStatus, error) {
+	syn := d.getSyncer()
+	if syn == nil {
+		err := fmt.Errorf("device is not paired yet")
+		st := d.updateStatus(func(s *web.SyncStatus) {
+			s.LastError = err.Error()
+		})
+		return st, err
+	}
+
 	d.syncMu.Lock()
 	defer d.syncMu.Unlock()
 
@@ -114,7 +179,7 @@ func (d *Daemon) TriggerSync(ctx context.Context) (web.SyncStatus, error) {
 		s.Syncing = true
 	})
 
-	stats, err := d.syncer.SyncOnce(ctx, false)
+	stats, err := syn.SyncOnce(ctx, false)
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 
 	st := d.updateStatus(func(s *web.SyncStatus) {
@@ -207,6 +272,13 @@ func (d *Daemon) ServeListener(ctx context.Context, ln net.Listener) error {
 }
 
 func (d *Daemon) syncLoop(ctx context.Context) {
+	if d.getSyncer() == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-d.pairedCh:
+		}
+	}
 	if _, err := d.TriggerSync(ctx); err != nil && ctx.Err() == nil {
 		d.logger.Printf("baton daemon initial sync: %v", err)
 	}
@@ -246,7 +318,7 @@ func CheckHealth(listenAddr string) (*web.SyncStatus, bool) {
 	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
 		return nil, false
 	}
-	return &st, st.Status == "ok"
+	return &st, st.Status == "ok" || st.Status == "unconfigured"
 }
 
 // OpenBrowser opens rawURL in the user's default system browser.
@@ -259,142 +331,4 @@ func OpenBrowser(rawURL string) error {
 	default:
 		return exec.Command("xdg-open", rawURL).Start()
 	}
-}
-
-// DiscoverSources probes local + WSL AI tool directories under current config and updates status badges.
-func (d *Daemon) DiscoverSources() collector.DiscoveryReport {
-	d.cfgMu.RLock()
-	cfg := cloneClientConfig(d.cfg)
-	cfgPath := d.cfgPath
-	d.cfgMu.RUnlock()
-
-	opts, distros := syncer.BuildCollectorOptions(cfg, false)
-	rep := collector.DiscoverAll(opts, cfg.SourceEnabled)
-	rep.ConfigPath = cfgPath
-	rep.AutoDiscoverWSL = cfg.WSLDiscoveryEnabled()
-
-	active := make([]string, 0, len(rep.Sources))
-	for _, s := range rep.Sources {
-		if s.Enabled && s.Found {
-			active = append(active, s.Name)
-		}
-	}
-	d.updateStatus(func(s *web.SyncStatus) {
-		s.WSLDistros = distros
-		s.ActiveSources = active
-	})
-	return rep
-}
-
-// UpdateSources validates, persists (if ConfigPath is set), hot-reloads, re-discovers, and triggers sync.
-func (d *Daemon) UpdateSources(_ context.Context, req web.UpdateSourcesRequest) (collector.DiscoveryReport, error) {
-	known := make(map[string]struct{})
-	for _, src := range collector.DefaultSources() {
-		known[src.Name()] = struct{}{}
-	}
-
-	cleanedPatches := make(map[string]web.SourcePatchRequest, len(req.Sources))
-	for rawName, patch := range req.Sources {
-		name := strings.ToLower(strings.TrimSpace(rawName))
-		if _, ok := known[name]; !ok {
-			return collector.DiscoveryReport{}, web.ValidationError{Msg: fmt.Sprintf("未知的采集来源: %s", rawName)}
-		}
-		var cleanDirs []string
-		if patch.ExtraDirs != nil {
-			cleanDirs = make([]string, 0, len(patch.ExtraDirs))
-			for _, rawDir := range patch.ExtraDirs {
-				trimmed := strings.TrimSpace(rawDir)
-				if trimmed == "" {
-					continue
-				}
-				expanded := config.ExpandHome(trimmed)
-				info, err := os.Stat(expanded)
-				if err != nil || !info.IsDir() {
-					return collector.DiscoveryReport{}, web.ValidationError{
-						Msg: fmt.Sprintf("来源 %s 的目录不存在: %s", name, trimmed),
-					}
-				}
-				cleanDirs = append(cleanDirs, trimmed)
-			}
-		}
-		cleanedPatches[name] = web.SourcePatchRequest{
-			Enabled:   patch.Enabled,
-			ExtraDirs: cleanDirs,
-		}
-	}
-
-	d.cfgMu.Lock()
-	nextCfg := cloneClientConfig(d.cfg)
-	if req.AutoDiscoverWSL != nil {
-		v := *req.AutoDiscoverWSL
-		nextCfg.AutoDiscoverWSL = &v
-	}
-	if len(cleanedPatches) > 0 {
-		if nextCfg.Sources == nil {
-			nextCfg.Sources = make(map[string]config.SourceConfig, len(cleanedPatches))
-		}
-		for name, patch := range cleanedPatches {
-			sc := nextCfg.Sources[name]
-			if patch.Enabled != nil {
-				ev := *patch.Enabled
-				sc.Enabled = &ev
-			}
-			if patch.ExtraDirs != nil {
-				sc.ExtraDirs = append([]string(nil), patch.ExtraDirs...)
-			}
-			nextCfg.Sources[name] = sc
-		}
-	}
-	nextCfg.ApplyDefaults()
-	cfgPath := d.cfgPath
-	if cfgPath != "" {
-		if err := config.SaveClientConfig(cfgPath, nextCfg); err != nil {
-			d.cfgMu.Unlock()
-			return collector.DiscoveryReport{}, err
-		}
-	}
-	d.cfg = nextCfg
-	d.cfgMu.Unlock()
-
-	d.syncer.UpdateConfig(nextCfg)
-	rep := d.DiscoverSources()
-
-	d.bgMu.Lock()
-	syncCtx := d.bgCtx
-	d.bgMu.Unlock()
-	if syncCtx == nil {
-		syncCtx = context.Background()
-	}
-	d.bgWG.Add(1)
-	go func() {
-		defer d.bgWG.Done()
-		_, _ = d.TriggerSync(syncCtx)
-	}()
-
-	return rep, nil
-}
-
-func cloneClientConfig(c config.ClientConfig) config.ClientConfig {
-	out := c
-	if len(c.AntigravityDirs) > 0 {
-		out.AntigravityDirs = append([]string(nil), c.AntigravityDirs...)
-	}
-	if len(c.CursorProjectsDirs) > 0 {
-		out.CursorProjectsDirs = append([]string(nil), c.CursorProjectsDirs...)
-	}
-	if len(c.Sources) > 0 {
-		out.Sources = make(map[string]config.SourceConfig, len(c.Sources))
-		for k, sc := range c.Sources {
-			copied := config.SourceConfig{}
-			if sc.Enabled != nil {
-				v := *sc.Enabled
-				copied.Enabled = &v
-			}
-			if len(sc.ExtraDirs) > 0 {
-				copied.ExtraDirs = append([]string(nil), sc.ExtraDirs...)
-			}
-			out.Sources[k] = copied
-		}
-	}
-	return out
 }

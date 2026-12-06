@@ -229,4 +229,20 @@ func TestWebHandlerRoutesAndGuards(t *testing.T) {
 		t.Fatalf("expected 403 on cross-origin POST /api/sources, got %v %v", err, evilSrcRes)
 	}
 	_ = evilSrcRes.Body.Close()
+
+	// Stateless POST /api/pair/probe works and unconfigured nil-client handler returns 503 cleanly.
+	probeRes, err := http.Post(webSrv.URL+"/api/pair/probe", "application/json",
+		strings.NewReader(`{"input":"`+rpcSrv.URL+`"}`))
+	if err != nil || probeRes.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/pair/probe failed: %v %v", err, probeRes)
+	}
+	_ = probeRes.Body.Close()
+
+	unconfSrv := httptest.NewServer(NewHandler(nil, cfg, nil))
+	defer unconfSrv.Close()
+	unconfRes, err := http.Get(unconfSrv.URL + "/api/overview")
+	if err != nil || unconfRes.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 on nil-client /api/overview, got %v %v", err, unconfRes)
+	}
+	_ = unconfRes.Body.Close()
 }

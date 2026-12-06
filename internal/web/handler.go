@@ -73,6 +73,9 @@ func NewHandler(client *rpc.Client, cfg config.ClientConfig, ctrl SyncController
 	})
 
 	mux.HandleFunc("GET /api/overview", func(w http.ResponseWriter, r *http.Request) {
+		if !requireClient(w, client) {
+			return
+		}
 		res, err := client.Overview(r.Context())
 		if err != nil {
 			writeErr(w, http.StatusBadGateway, err.Error())
@@ -82,6 +85,9 @@ func NewHandler(client *rpc.Client, cfg config.ClientConfig, ctrl SyncController
 	})
 
 	mux.HandleFunc("GET /api/tasks/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if !requireClient(w, client) {
+			return
+		}
 		id := r.PathValue("id")
 		res, err := client.ResumeTask(r.Context(), rpc.TaskResumeRequest{TaskID: id, CheckpointLimit: 50})
 		if err != nil {
@@ -92,6 +98,9 @@ func NewHandler(client *rpc.Client, cfg config.ClientConfig, ctrl SyncController
 	})
 
 	mux.HandleFunc("POST /api/tasks/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if !requireClient(w, client) {
+			return
+		}
 		var in rpc.TaskUpdateRequest
 		if err := decodeJSON(r, &in); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
@@ -107,6 +116,9 @@ func NewHandler(client *rpc.Client, cfg config.ClientConfig, ctrl SyncController
 	})
 
 	mux.HandleFunc("GET /api/memories", func(w http.ResponseWriter, r *http.Request) {
+		if !requireClient(w, client) {
+			return
+		}
 		q := r.URL.Query()
 		limit, _ := strconv.Atoi(q.Get("limit"))
 		res, err := client.ListMemories(r.Context(), rpc.MemoryListRequest{
@@ -122,6 +134,9 @@ func NewHandler(client *rpc.Client, cfg config.ClientConfig, ctrl SyncController
 	})
 
 	mux.HandleFunc("POST /api/memories", func(w http.ResponseWriter, r *http.Request) {
+		if !requireClient(w, client) {
+			return
+		}
 		var in rpc.MemoryRememberRequest
 		if err := decodeJSON(r, &in); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
@@ -136,6 +151,9 @@ func NewHandler(client *rpc.Client, cfg config.ClientConfig, ctrl SyncController
 	})
 
 	mux.HandleFunc("POST /api/memories/{id}/retract", func(w http.ResponseWriter, r *http.Request) {
+		if !requireClient(w, client) {
+			return
+		}
 		res, err := client.Forget(r.Context(), rpc.ForgetRequest{TargetType: "memory", ID: r.PathValue("id")})
 		if err != nil {
 			writeErr(w, http.StatusBadGateway, err.Error())
@@ -145,6 +163,9 @@ func NewHandler(client *rpc.Client, cfg config.ClientConfig, ctrl SyncController
 	})
 
 	mux.HandleFunc("POST /api/memories/{id}/restore", func(w http.ResponseWriter, r *http.Request) {
+		if !requireClient(w, client) {
+			return
+		}
 		res, err := client.RestoreMemory(r.Context(), r.PathValue("id"))
 		if err != nil {
 			writeErr(w, http.StatusBadGateway, err.Error())
@@ -154,6 +175,9 @@ func NewHandler(client *rpc.Client, cfg config.ClientConfig, ctrl SyncController
 	})
 
 	mux.HandleFunc("POST /api/devices", func(w http.ResponseWriter, r *http.Request) {
+		if !requireClient(w, client) {
+			return
+		}
 		var in rpc.DeviceCreateRequest
 		if err := decodeJSON(r, &in); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
@@ -175,6 +199,9 @@ func NewHandler(client *rpc.Client, cfg config.ClientConfig, ctrl SyncController
 	})
 
 	mux.HandleFunc("POST /api/devices/{id}/revoke", func(w http.ResponseWriter, r *http.Request) {
+		if !requireClient(w, client) {
+			return
+		}
 		res, err := client.RevokeDevice(r.Context(), r.PathValue("id"))
 		if err != nil {
 			writeErr(w, http.StatusBadGateway, err.Error())
@@ -193,6 +220,7 @@ func NewHandler(client *rpc.Client, cfg config.ClientConfig, ctrl SyncController
 
 	mux.HandleFunc("POST /api/ingest", handleIngest(client))
 	mountDiscoverRoutes(mux, cfg, ctrl)
+	mountPairRoutes(mux, ctrl)
 
 	return localGuard(mux)
 }
@@ -269,6 +297,14 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+func requireClient(w http.ResponseWriter, client *rpc.Client) bool {
+	if client != nil {
+		return true
+	}
+	writeErr(w, http.StatusServiceUnavailable, "尚未配对服务器，请先完成首次连接")
+	return false
 }
 
 func writeErr(w http.ResponseWriter, status int, msg string) {
