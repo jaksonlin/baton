@@ -63,15 +63,21 @@ func TestSyncOnceRedactsPushesAndHandlesOutage(t *testing.T) {
 	}
 
 	disableWSL := false
+	enableSource := true
 	cfg := config.ClientConfig{
-		ServerURL:         httpSrv.URL,
-		ServerPubKey:      crypto.EncodePublicKey(priv.PublicKey()),
-		DeviceToken:       tok,
-		BriefingPath:      filepath.Join(localDir, "briefing.md"),
-		CursorsPath:       filepath.Join(localDir, "cursors.json"),
-		AntigravityDir:    agDir,
-		CursorProjectsDir: curProjDir,
-		AutoDiscoverWSL:   &disableWSL,
+		ServerURL:             httpSrv.URL,
+		ServerPubKey:          crypto.EncodePublicKey(priv.PublicKey()),
+		DeviceToken:           tok,
+		BriefingPath:          filepath.Join(localDir, "briefing.md"),
+		CursorsPath:           filepath.Join(localDir, "cursors.json"),
+		AntigravityDir:        agDir,
+		CursorProjectsDir:     curProjDir,
+		AutoDiscoverWSL:       &disableWSL,
+		DisableDefaultSources: true,
+		Sources: map[string]config.SourceConfig{
+			"antigravity": {Enabled: &enableSource},
+			"cursor":      {Enabled: &enableSource},
+		},
 	}
 
 	// Simulate temporary offline server first -> cursor MUST NOT advance!

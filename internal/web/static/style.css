@@ -144,3 +144,25 @@ pre {
   border-radius: 6px;
   font-size: 13px;
 }
+
+.badge.clickable { cursor: pointer; }
+.badge.clickable:hover { border-color: var(--accent); color: var(--text); }
+.source-item {
+  background: #0f172a;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dir-chip {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+  background: #0b1222;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 2px 6px;
+  word-break: break-all;
+}
+.source-item details summary { cursor: pointer; font-size: 12px; }

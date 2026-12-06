@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"baton/internal/config"
@@ -39,6 +40,7 @@ const (
 	cmdOpenUI        = 1001
 	cmdSyncNow       = 1002
 	cmdExit          = 1003
+	cmdDetectTools   = 1004
 )
 
 var (
@@ -136,8 +138,9 @@ type winTray struct {
 	hIcon     windows.Handle
 	taskbarWM uint32
 
-	mu      sync.Mutex
-	tipText string
+	mu         sync.Mutex
+	tipText    string
+	detectOpen atomic.Bool
 }
 
 var activeTray *winTray
@@ -213,7 +216,7 @@ func runTray(ctx context.Context, cancel context.CancelFunc, d *daemon.Daemon, c
 
 	d.SetOnStatus(func(st web.SyncStatus) {
 		tray.mu.Lock()
-		tray.tipText = "Baton — " + formatTrayStatus(st)
+		tray.tipText = formatTrayTooltip(st)
 		tray.mu.Unlock()
 		_, _, _ = procPostMessageW.Call(uintptr(tray.hwnd), wmUpdateTooltip, 0, 0)
 	})
@@ -277,6 +280,8 @@ func trayWndProc(hwnd windows.Handle, msg uint32, wParam, lParam uintptr) uintpt
 			switch uint32(wParam & 0xFFFF) {
 			case cmdOpenUI:
 				_ = daemon.OpenBrowser(t.console)
+			case cmdDetectTools:
+				go t.detectAndShowDialog()
 			case cmdSyncNow:
 				go func() { _, _ = t.daemon.TriggerSync(t.ctx) }()
 			case cmdExit:
@@ -320,10 +325,12 @@ func (t *winTray) showMenu() {
 	}
 	defer procDestroyMenu.Call(menuHandle)
 
-	statusStr := formatTrayStatus(t.daemon.Status())
-	appendMenuItem(menuHandle, mfString|mfGrayed, 0, statusStr)
+	st := t.daemon.Status()
+	appendMenuItem(menuHandle, mfString|mfGrayed, 0, formatTrayStatus(st))
+	appendMenuItem(menuHandle, mfString|mfGrayed, 0, formatTraySourcesLine(st))
 	_, _, _ = procAppendMenuW.Call(menuHandle, mfSeparator, 0, 0)
 	appendMenuItem(menuHandle, mfString, cmdOpenUI, "打开控制台 (127.0.0.1)")
+	appendMenuItem(menuHandle, mfString, cmdDetectTools, "探测本机 AI 工具...")
 	appendMenuItem(menuHandle, mfString, cmdSyncNow, "立即同步")
 	_, _, _ = procAppendMenuW.Call(menuHandle, mfSeparator, 0, 0)
 	appendMenuItem(menuHandle, mfString, cmdExit, "退出 Baton")

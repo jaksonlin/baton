@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"baton/internal/collector"
 	"baton/internal/web"
 )
 
@@ -17,5 +18,65 @@ func TestFormatTrayStatus(t *testing.T) {
 	}
 	if s := formatTrayStatus(web.SyncStatus{LastSyncAt: "2026-12-06T00:00:00Z", LastInserted: 3}); !strings.Contains(s, "3") {
 		t.Fatalf("unexpected synced status: %s", s)
+	}
+}
+
+func TestTrayDiscoveryFormatting(t *testing.T) {
+	t.Parallel()
+
+	if line := formatTraySourcesLine(web.SyncStatus{}); !strings.Contains(line, "未探测到 AI 工具") {
+		t.Fatalf("unexpected empty sources line: %s", line)
+	}
+	stMany := web.SyncStatus{
+		LastSyncAt:    "2026-12-06T12:00:00Z",
+		TotalPushed:   5,
+		ActiveSources: []string{"antigravity", "cursor", "zcode", "minimax", "kimi", "dsh", "claude"},
+	}
+	if line := formatTraySourcesLine(stMany); !strings.Contains(line, "7 个") || !strings.Contains(line, "...") {
+		t.Fatalf("expected truncated summary for 7 tools, got: %s", line)
+	}
+	if tip := formatTrayTooltip(stMany); !strings.Contains(tip, "7个工具") {
+		t.Fatalf("unexpected tooltip: %s", tip)
+	}
+
+	rep := collector.DiscoveryReport{
+		AutoDiscoverWSL: true,
+		WSLDistros:      []string{"Ubuntu-26.04"},
+		FoundCount:      2,
+		Sources: []collector.DiscoveredSource{
+			{
+				Name:        "zcode",
+				DisplayName: "智谱 ZCode",
+				Enabled:     true,
+				Found:       true,
+				Dirs:        []string{`C:\Users\alice\.zcode`},
+			},
+			{
+				Name:        "kimi",
+				DisplayName: "Kimi Code",
+				Enabled:     false,
+				Found:       true,
+				Dirs:        []string{`C:\Users\alice\.kimi-code`},
+			},
+			{
+				Name:        "dsh",
+				DisplayName: "DeepSeek Harness",
+				Enabled:     true,
+				Found:       false,
+				Hint:        "~/.dsh",
+			},
+		},
+	}
+	msg := formatDiscoveryDialog(rep)
+	for _, want := range []string{
+		"已发现 2 个工具",
+		"Ubuntu-26.04",
+		"[✓] 智谱 ZCode (zcode)",
+		"[×] Kimi Code (kimi) [已停用]",
+		"[ ] DeepSeek Harness (dsh) — 未发现 (~/.dsh)",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("dialog missing %q:\n%s", want, msg)
+		}
 	}
 }

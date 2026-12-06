@@ -75,6 +75,15 @@ async function refreshStatus() {
     } else {
       wsl.hidden = true;
     }
+    const srcs = document.getElementById("sources-badge");
+    if (srcs) {
+      if (st.active_sources && st.active_sources.length > 0) {
+        srcs.hidden = false;
+        srcs.textContent = `来源: ${st.active_sources.join(", ")}`;
+      } else {
+        srcs.hidden = true;
+      }
+    }
   } catch (_) {}
 }
 
@@ -287,6 +296,7 @@ async function loadMemories() {
 }
 
 async function loadDevicesPage() {
+  await loadDiscovery(false);
   try {
     const [sn, ov] = await Promise.all([api("/api/snippets"), api("/api/overview")]);
     document.getElementById("snippet-mcp-http").textContent = sn.mcp_http_json || "";
@@ -337,6 +347,102 @@ document.getElementById("dev-create-form").addEventListener("submit", async (ev)
   }
 });
 
+async function loadDiscovery(rescan) {
+  const btn = document.getElementById("btn-discover");
+  if (btn) btn.disabled = true;
+  try {
+    const rep = await api("/api/discover", rescan ? { method: "POST", body: "{}" } : {});
+    renderDiscovery(rep);
+    if (rescan) {
+      await refreshStatus();
+      toast(`探测完成：发现 ${rep.found_count} 个工具目录`);
+    }
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function renderDiscovery(rep) {
+  const meta = document.getElementById("discover-meta");
+  const wslToggle = document.getElementById("discover-wsl-toggle");
+  const list = document.getElementById("discover-sources-list");
+  const cfgPath = document.getElementById("discover-cfg-path");
+  if (!meta || !list) return;
+
+  const sources = rep.sources || [];
+  const wslList = (rep.wsl_distros || []).length ? ` · WSL: ${rep.wsl_distros.join(", ")}` : "";
+  meta.textContent = `已探测到 ${rep.found_count || 0} / ${sources.length} 个本机工具${wslList}`;
+  if (wslToggle) wslToggle.checked = !!rep.auto_discover_wsl;
+  if (cfgPath) cfgPath.textContent = rep.config_path ? `保存目标: ${rep.config_path}` : "";
+
+  list.innerHTML = sources.map((s) => {
+    const statusBadge = !s.enabled
+      ? `<span class="badge paused">已停用</span>`
+      : (s.found ? `<span class="badge active">已探测 (${(s.dirs || []).length})</span>` : `<span class="badge">未发现</span>`);
+    const dirsHTML = (s.dirs || []).length
+      ? `<div class="row">${s.dirs.map((d) => `<span class="dir-chip">${esc(d)}</span>`).join("")}</div>`
+      : `<div class="muted">默认目录: ${esc(s.hint || "-")}</div>`;
+    const extras = s.extra_dirs || [];
+    return `<div class="source-item" data-source="${esc(s.name)}">
+      <div class="row" style="justify-content:space-between">
+        <label class="row" style="cursor:pointer">
+          <input type="checkbox" class="src-enabled" ${s.enabled ? "checked" : ""}>
+          <strong>${esc(s.display_name || s.name)}</strong>
+          <span class="muted">(${esc(s.name)})</span>
+        </label>
+        ${statusBadge}
+      </div>
+      ${dirsHTML}
+      <details ${extras.length ? "open" : ""}>
+        <summary class="muted">自定义目录 (${extras.length})</summary>
+        <textarea class="src-extra-dirs" rows="2" placeholder="每行一个目录，留空则仅用默认探测">${esc(extras.join("\n"))}</textarea>
+      </details>
+    </div>`;
+  }).join("");
+}
+
+document.getElementById("btn-discover")?.addEventListener("click", () => loadDiscovery(true));
+
+document.getElementById("btn-save-sources")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btn-save-sources");
+  const wslToggle = document.getElementById("discover-wsl-toggle");
+  const items = document.querySelectorAll("#discover-sources-list .source-item");
+  const sources = {};
+  items.forEach((el) => {
+    const name = el.dataset.source;
+    const enabled = !!el.querySelector(".src-enabled")?.checked;
+    const raw = el.querySelector(".src-extra-dirs")?.value || "";
+    const extraDirs = raw.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    sources[name] = { enabled, extra_dirs: extraDirs };
+  });
+
+  if (btn) btn.disabled = true;
+  try {
+    const rep = await api("/api/sources", {
+      method: "POST",
+      body: JSON.stringify({
+        auto_discover_wsl: wslToggle ? wslToggle.checked : true,
+        sources,
+      }),
+    });
+    renderDiscovery(rep);
+    await refreshStatus();
+    toast("配置已保存并触发同步");
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+document.getElementById("sources-badge")?.addEventListener("click", () => switchPage("devices"));
+
 refreshStatus();
-loadOverview();
+if (window.location.hash === "#devices") {
+  switchPage("devices");
+} else {
+  loadOverview();
+}
 setInterval(refreshStatus, 5000);

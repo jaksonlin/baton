@@ -47,6 +47,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		err = runDaemon(ctx, args[1:], stdout, stderr)
 	case "sync":
 		err = runSync(ctx, args[1:], stdout, stderr)
+	case "ingest":
+		err = runIngest(ctx, args[1:], stdin, stdout, stderr)
 	case "mcp":
 		err = runMCP(ctx, args[1:], stdin, stdout, stderr)
 	case "token":
@@ -79,6 +81,7 @@ Commands:
   serve     Start cloud encrypted RPC server + async digest worker
   daemon    Start unified local client (sync + Web UI + /mcp + /health)
   sync      Start local background watcher + briefing sync
+  ingest    Push one sanitized turn directly (hook helper for external CLIs)
   mcp       Start local stdio MCP server for Antigravity / Cursor
   ui        Open or start local 127.0.0.1 console over encrypted RPC
   token     Manage per-device access tokens (create | list | revoke)

@@ -51,3 +51,103 @@ auto_wake_daemon = false
 		t.Fatalf("expected default paths populated: %+v", cfg)
 	}
 }
+
+func TestSourceConfigOverrides(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.toml")
+	raw := `
+server_url = "https://baton.example.com"
+server_pubkey = "testpubkey"
+device_token = "testtoken"
+disable_default_sources = true
+
+[sources.zcode]
+enabled = true
+extra_dirs = ["~/custom-zcode"]
+
+[sources.kimi]
+enabled = false
+
+[sources.dsh]
+extra_dirs = ["/opt/dsh-cache"]
+`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadClientConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadClientConfig failed: %v", err)
+	}
+	if !cfg.SourceEnabled("zcode") {
+		t.Fatal("expected zcode to be explicitly enabled")
+	}
+	if cfg.SourceEnabled("kimi") {
+		t.Fatal("expected kimi to be explicitly disabled")
+	}
+	if cfg.SourceEnabled("minimax") {
+		t.Fatal("expected minimax to be disabled when disable_default_sources=true")
+	}
+	if !cfg.SourceEnabled("dsh") {
+		t.Fatal("expected dsh with extra_dirs to be enabled")
+	}
+	zDirs := cfg.SourceExtraDirs("zcode")
+	home, _ := os.UserHomeDir()
+	want := filepath.Join(home, "custom-zcode")
+	if len(zDirs) != 1 || zDirs[0] != want {
+		t.Fatalf("SourceExtraDirs(zcode) = %v, want [%s]", zDirs, want)
+	}
+}
+
+func TestSaveAndReloadClientConfig(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "sub", "config.toml")
+	disableWSL := false
+	enableZ := true
+	disableK := false
+
+	in := ClientConfig{
+		ServerURL:       "https://baton.example.com:8443",
+		ServerPubKey:    "pub_key_base64_value",
+		DeviceToken:     "bt_dev_secret_token",
+		ListenAddr:      "127.0.0.1:7799",
+		AutoDiscoverWSL: &disableWSL,
+		Sources: map[string]SourceConfig{
+			"zcode": {
+				Enabled:   &enableZ,
+				ExtraDirs: []string{`C:\Users\alice\.zcode`, `~/custom-zcode`},
+			},
+			"kimi": {
+				Enabled: &disableK,
+			},
+		},
+	}
+	in.ApplyDefaults()
+
+	if err := SaveClientConfig(cfgPath, in); err != nil {
+		t.Fatalf("SaveClientConfig 1 failed: %v", err)
+	}
+	// Overwrite existing config cleanly (Windows MoveFileExW replace test).
+	enableK := true
+	in.Sources["kimi"] = SourceConfig{Enabled: &enableK, ExtraDirs: []string{`C:\Users\alice\.claude-glm`}}
+	if err := SaveClientConfig(cfgPath, in); err != nil {
+		t.Fatalf("SaveClientConfig 2 (overwrite) failed: %v", err)
+	}
+
+	got, err := LoadClientConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadClientConfig failed: %v", err)
+	}
+	if got.ServerURL != in.ServerURL || got.ListenAddr != "127.0.0.1:7799" {
+		t.Fatalf("unexpected reloaded fields: %+v", got)
+	}
+	if got.WSLDiscoveryEnabled() {
+		t.Fatal("expected AutoDiscoverWSL=false after reload")
+	}
+	if !got.SourceEnabled("zcode") || !got.SourceEnabled("kimi") {
+		t.Fatalf("unexpected source enable flags: zcode=%v kimi=%v", got.SourceEnabled("zcode"), got.SourceEnabled("kimi"))
+	}
+	zDirs := got.SourceExtraDirs("zcode")
+	if len(zDirs) != 2 || zDirs[0] != `C:\Users\alice\.zcode` {
+		t.Fatalf("unexpected reloaded zcode extra_dirs: %v", zDirs)
+	}
+}

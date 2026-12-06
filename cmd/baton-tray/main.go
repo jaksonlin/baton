@@ -54,6 +54,7 @@ func main() {
 
 	logger := log.New(os.Stderr, "", log.LstdFlags)
 	d := daemon.New(cfg, client, version, logger)
+	d.SetConfigPath(*cfgPath)
 
 	if err := runTray(ctx, stop, d, cfg); err != nil {
 		showErrorDialog("Baton 运行错误", err.Error())

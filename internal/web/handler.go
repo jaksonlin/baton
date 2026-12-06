@@ -20,15 +20,16 @@ var staticFS embed.FS
 
 // SyncStatus reports live local daemon & sync state to the Web UI and /health.
 type SyncStatus struct {
-	Status       string   `json:"status"`
-	PID          int      `json:"pid"`
-	Syncing      bool     `json:"syncing"`
-	LastSyncAt   string   `json:"last_sync_at,omitempty"`
-	LastError    string   `json:"last_error,omitempty"`
-	LastInserted int      `json:"last_inserted"`
-	TotalPushed  int      `json:"total_pushed"`
-	WSLDistros   []string `json:"wsl_distros,omitempty"`
-	ListenAddr   string   `json:"listen_addr"`
+	Status        string   `json:"status"`
+	PID           int      `json:"pid"`
+	Syncing       bool     `json:"syncing"`
+	LastSyncAt    string   `json:"last_sync_at,omitempty"`
+	LastError     string   `json:"last_error,omitempty"`
+	LastInserted  int      `json:"last_inserted"`
+	TotalPushed   int      `json:"total_pushed"`
+	WSLDistros    []string `json:"wsl_distros,omitempty"`
+	ActiveSources []string `json:"active_sources,omitempty"`
+	ListenAddr    string   `json:"listen_addr"`
 }
 
 // SyncController lets the Web console query status and trigger an immediate sync pass.
@@ -189,6 +190,9 @@ func NewHandler(client *rpc.Client, cfg config.ClientConfig, ctrl SyncController
 			"mcp_stdio_json": stdioJSON,
 		})
 	})
+
+	mux.HandleFunc("POST /api/ingest", handleIngest(client))
+	mountDiscoverRoutes(mux, cfg, ctrl)
 
 	return localGuard(mux)
 }

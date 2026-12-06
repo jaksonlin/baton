@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"baton/internal/collector"
@@ -20,10 +21,12 @@ type SyncStats struct {
 	Skipped       int
 	BriefingBytes int
 	WSLDistros    []string
+	ActiveSources []string
 }
 
-// Syncer incrementally captures Antigravity/Cursor transcripts, redacts secrets, pushes encrypted RPCs, and refreshes briefing.md.
+// Syncer incrementally captures local AI transcripts, redacts secrets, pushes encrypted RPCs, and refreshes briefing.md.
 type Syncer struct {
+	cfgMu  sync.RWMutex
 	cfg    config.ClientConfig
 	client *rpc.Client
 	logger *log.Logger
@@ -37,48 +40,78 @@ func NewSyncer(cfg config.ClientConfig, client *rpc.Client, logger *log.Logger) 
 	return &Syncer{cfg: cfg, client: client, logger: logger}
 }
 
+// Config returns a snapshot of the Syncer's current ClientConfig.
+func (s *Syncer) Config() config.ClientConfig {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.cfg
+}
+
+// UpdateConfig swaps the active ClientConfig used on subsequent sync passes.
+func (s *Syncer) UpdateConfig(cfg config.ClientConfig) {
+	s.cfgMu.Lock()
+	s.cfg = cfg
+	s.cfgMu.Unlock()
+}
+
+// BuildCollectorOptions resolves running WSL distros (when enabled) and per-source extra dirs from cfg.
+func BuildCollectorOptions(cfg config.ClientConfig, allowTrailingFinal bool) (collector.Options, []string) {
+	var distros []string
+	if cfg.WSLDiscoveryEnabled() {
+		distros = collector.DiscoverRunningWSLDistros()
+	}
+	extraDirs := make(map[string][]string, len(cfg.Sources))
+	for k := range cfg.Sources {
+		if dirs := cfg.SourceExtraDirs(k); len(dirs) > 0 {
+			extraDirs[k] = dirs
+		}
+	}
+	return collector.Options{
+		DisableDefaultHomeDiscovery: cfg.DisableDefaultSources,
+		AntigravityDirs:             cfg.EffectiveAntigravityDirs(),
+		CursorProjectsDirs:          cfg.EffectiveCursorProjectsDirs(),
+		CursorWorkspaceStorageDir:   cfg.CursorWorkspaceStorageDir,
+		AllowTrailingFinal:          allowTrailingFinal,
+		WSLDistros:                  distros,
+		ExtraDirs:                   extraDirs,
+	}, distros
+}
+
 // SyncOnce collects new turns, pushes them redacted over encrypted RPC, persists cursors on ack, and refreshes briefing.md.
 func (s *Syncer) SyncOnce(ctx context.Context, allowTrailingFinal bool) (SyncStats, error) {
 	var stats SyncStats
+	cfg := s.Config()
 
-	cursors, err := collector.LoadCursors(s.cfg.CursorsPath)
+	cursors, err := collector.LoadCursors(cfg.CursorsPath)
 	if err != nil {
 		return stats, err
 	}
 
-	agDirs := s.cfg.EffectiveAntigravityDirs()
-	curDirs := s.cfg.EffectiveCursorProjectsDirs()
-	if s.cfg.WSLDiscoveryEnabled() {
-		distros := collector.DiscoverRunningWSLDistros()
-		stats.WSLDistros = distros
-		wslAG, wslCur := collector.DiscoverWSLIDEPaths(distros)
-		agDirs = appendUniquePaths(agDirs, wslAG)
-		curDirs = appendUniquePaths(curDirs, wslCur)
-	}
+	opts, distros := BuildCollectorOptions(cfg, allowTrailingFinal)
+	stats.WSLDistros = distros
 
 	var all []collector.CollectedTurn
 	pendingUpdates := make(map[string]collector.CursorEntry)
 
-	for _, dir := range agDirs {
-		turns, updates, err := collector.CollectAntigravity(dir, cursors)
-		if err != nil {
-			s.logger.Printf("baton sync antigravity (%s): %v", dir, err)
+	for _, src := range collector.DefaultSources() {
+		if !cfg.SourceEnabled(src.Name()) {
 			continue
 		}
-		all = append(all, turns...)
-		for k, v := range updates {
-			pendingUpdates[k] = v
-		}
-	}
-	for _, dir := range curDirs {
-		turns, updates, err := collector.CollectCursor(dir, s.cfg.CursorWorkspaceStorageDir, cursors, allowTrailingFinal)
-		if err != nil {
-			s.logger.Printf("baton sync cursor (%s): %v", dir, err)
+		dirs := src.DiscoverDirs(opts)
+		if len(dirs) == 0 {
 			continue
 		}
-		all = append(all, turns...)
-		for k, v := range updates {
-			pendingUpdates[k] = v
+		stats.ActiveSources = append(stats.ActiveSources, src.Name())
+		for _, dir := range dirs {
+			turns, updates, err := src.CollectDir(dir, opts, cursors)
+			if err != nil {
+				s.logger.Printf("baton sync %s (%s): %v", src.Name(), dir, err)
+				continue
+			}
+			all = append(all, turns...)
+			for k, v := range updates {
+				pendingUpdates[k] = v
+			}
 		}
 	}
 
@@ -118,7 +151,7 @@ func (s *Syncer) SyncOnce(ctx context.Context, allowTrailingFinal bool) (SyncSta
 		for k, v := range pendingUpdates {
 			cursors.Sessions[k] = v
 		}
-		if err := collector.SaveCursors(s.cfg.CursorsPath, cursors); err != nil {
+		if err := collector.SaveCursors(cfg.CursorsPath, cursors); err != nil {
 			return stats, err
 		}
 	}
@@ -127,7 +160,7 @@ func (s *Syncer) SyncOnce(ctx context.Context, allowTrailingFinal bool) (SyncSta
 	if err != nil {
 		return stats, err
 	}
-	if err := writeAtomicFile(s.cfg.BriefingPath, []byte(briefResp.Briefing+"\n")); err != nil {
+	if err := writeAtomicFile(cfg.BriefingPath, []byte(briefResp.Briefing+"\n")); err != nil {
 		return stats, err
 	}
 	stats.BriefingBytes = len(briefResp.Briefing)
@@ -162,20 +195,6 @@ func (s *Syncer) Run(ctx context.Context, interval time.Duration) error {
 			}
 		}
 	}
-}
-
-func appendUniquePaths(base, extra []string) []string {
-	seen := make(map[string]struct{}, len(base))
-	for _, p := range base {
-		seen[p] = struct{}{}
-	}
-	for _, p := range extra {
-		if _, ok := seen[p]; !ok {
-			seen[p] = struct{}{}
-			base = append(base, p)
-		}
-	}
-	return base
 }
 
 func writeAtomicFile(path string, data []byte) error {

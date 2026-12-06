@@ -191,6 +191,7 @@ func runDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	}
 	logger := log.New(stderr, "", log.LstdFlags)
 	d := daemon.New(cfg, client, version, logger)
+	d.SetConfigPath(*cfgPath)
 	fmt.Fprintf(stdout, "baton daemon listening on http://%s (UI + /mcp + /health + sync)\n", cfg.ListenAddr)
 	return d.Run(ctx)
 }

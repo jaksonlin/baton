@@ -3,9 +3,16 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"baton/internal/crypto"
+	"baton/internal/rpc"
+	"baton/internal/store"
 )
 
 func TestTokenCLILifecycle(t *testing.T) {
@@ -50,5 +57,76 @@ func TestTokenCLILifecycle(t *testing.T) {
 	errBuf.Reset()
 	if code := run(ctx, []string{"backup"}, nil, &out, &errBuf); code != 2 {
 		t.Fatalf("expected exit 2 for unimplemented backup, got %d", code)
+	}
+}
+
+func TestIngestCLIAndHelp(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	var out, errBuf bytes.Buffer
+	if code := run(ctx, []string{"help"}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "ingest") {
+		t.Fatalf("expected ingest in baton help, code=%d out=%s", code, out.String())
+	}
+
+	tmp := t.TempDir()
+	st, err := store.Open(filepath.Join(tmp, "baton.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	priv, err := crypto.LoadOrCreateServerKey(filepath.Join(tmp, "server.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, tok, err := st.CreateDeviceToken(ctx, "cli-test", "CLI Test", "windows", "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rpcSrv := httptest.NewServer(rpc.NewServer(st, priv, nil, nil).Handler())
+	defer rpcSrv.Close()
+
+	cfgPath := filepath.Join(tmp, "config.toml")
+	cfgRaw := fmt.Sprintf("server_url = %q\nserver_pubkey = %q\ndevice_token = %q\nlisten_addr = \"127.0.0.1:0\"\n",
+		rpcSrv.URL, crypto.EncodePublicKey(priv.PublicKey()), tok)
+	if err := os.WriteFile(cfgPath, []byte(cfgRaw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Flag-driven ingest (with secret redaction).
+	out.Reset()
+	errBuf.Reset()
+	code := run(ctx, []string{
+		"ingest",
+		"--config", cfgPath,
+		"--source", "codex",
+		"--session", "cx-1",
+		"--turn", "1",
+		"--workspace", `E:\baton`,
+		"--user", "INGEST_CLI_MARKER token ghp_1234567890abcdef1234567890abcdef1234",
+		"--assistant", "INGEST_CLI_MARKER saved",
+	}, nil, &out, &errBuf)
+	if code != 0 || !strings.Contains(out.String(), "inserted=1") {
+		t.Fatalf("baton ingest flags failed (code=%d): out=%s err=%s", code, out.String(), errBuf.String())
+	}
+
+	// Stdin JSON ingest.
+	out.Reset()
+	errBuf.Reset()
+	stdinJSON := strings.NewReader(`{"source_ide":"opencode","session_id":"oc-2","turn_seq":1,"user_text":"STDIN_MARKER hi","assistant_text":"STDIN_MARKER done"}`)
+	code = run(ctx, []string{"ingest", "--config", cfgPath, "--stdin"}, stdinJSON, &out, &errBuf)
+	if code != 0 || !strings.Contains(out.String(), "inserted=1") {
+		t.Fatalf("baton ingest --stdin failed (code=%d): out=%s err=%s", code, out.String(), errBuf.String())
+	}
+
+	hits, err := st.Recall(ctx, store.RecallQuery{Query: "INGEST_CLI_MARKER", Limit: 5})
+	if err != nil || len(hits) == 0 {
+		t.Fatalf("expected INGEST_CLI_MARKER in store, hits=%d err=%v", len(hits), err)
+	}
+	for _, h := range hits {
+		if strings.Contains(h.Snippet, "ghp_1234567890") {
+			t.Fatalf("secret ghp_ token leaked into store snippet: %q", h.Snippet)
+		}
 	}
 }

@@ -13,6 +13,7 @@
       <strong>Baton</strong>
       <span class="badge" id="sync-status-text">检查中...</span>
       <span class="badge muted" id="wsl-badge" hidden></span>
+      <span class="badge muted clickable" id="sources-badge" title="点击查看与配置本机探测工具" hidden></span>
     </div>
     <nav class="tabs" id="nav-tabs">
       <button data-page="overview" class="active">概览</button>
@@ -93,6 +94,25 @@
     <section id="page-devices" class="page">
       <div class="section-head">
         <h2>设备与接入配置</h2>
+      </div>
+
+      <div class="card form-grid" id="discover-card">
+        <div class="row" style="justify-content:space-between">
+          <div>
+            <strong>本机 AI 工具自动探测</strong>
+            <div class="muted" id="discover-meta">检查中...</div>
+          </div>
+          <button type="button" id="btn-discover" class="btn">重新探测本机工具</button>
+        </div>
+        <label class="row muted" style="cursor:pointer">
+          <input type="checkbox" id="discover-wsl-toggle">
+          <span>自动探测运行中的 WSL 发行版</span>
+        </label>
+        <div id="discover-sources-list" class="stack"></div>
+        <div class="row" style="justify-content:space-between">
+          <span class="muted" id="discover-cfg-path"></span>
+          <button type="button" id="btn-save-sources" class="btn primary">保存配置并立即同步</button>
+        </div>
       </div>
 
       <form id="dev-create-form" class="card form-grid">

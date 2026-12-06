@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,22 +12,30 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
+// SourceConfig overrides discovery for an individual collector source under [sources.<name>].
+type SourceConfig struct {
+	Enabled   *bool    `toml:"enabled"`
+	ExtraDirs []string `toml:"extra_dirs"`
+}
+
 // ClientConfig holds settings loaded from ~/.baton/config.toml for baton daemon, tray, sync, and mcp.
 type ClientConfig struct {
-	ServerURL                 string   `toml:"server_url"`
-	ServerPubKey              string   `toml:"server_pubkey"`
-	DeviceToken               string   `toml:"device_token"`
-	ListenAddr                string   `toml:"listen_addr"`
-	BriefingPath              string   `toml:"briefing_path"`
-	CursorsPath               string   `toml:"cursors_path"`
-	AntigravityDir            string   `toml:"antigravity_dir"`
-	AntigravityDirs           []string `toml:"antigravity_dirs"`
-	CursorProjectsDir         string   `toml:"cursor_projects_dir"`
-	CursorProjectsDirs        []string `toml:"cursor_projects_dirs"`
-	CursorWorkspaceStorageDir string   `toml:"cursor_workspace_storage_dir"`
-	AutoDiscoverWSL           *bool    `toml:"auto_discover_wsl"`
-	AutoWakeDaemon            *bool    `toml:"auto_wake_daemon"`
-	SyncInterval              string   `toml:"sync_interval"`
+	ServerURL                 string                  `toml:"server_url"`
+	ServerPubKey              string                  `toml:"server_pubkey"`
+	DeviceToken               string                  `toml:"device_token"`
+	ListenAddr                string                  `toml:"listen_addr"`
+	BriefingPath              string                  `toml:"briefing_path"`
+	CursorsPath               string                  `toml:"cursors_path"`
+	AntigravityDir            string                  `toml:"antigravity_dir"`
+	AntigravityDirs           []string                `toml:"antigravity_dirs"`
+	CursorProjectsDir         string                  `toml:"cursor_projects_dir"`
+	CursorProjectsDirs        []string                `toml:"cursor_projects_dirs"`
+	CursorWorkspaceStorageDir string                  `toml:"cursor_workspace_storage_dir"`
+	AutoDiscoverWSL           *bool                   `toml:"auto_discover_wsl"`
+	AutoWakeDaemon            *bool                   `toml:"auto_wake_daemon"`
+	DisableDefaultSources     bool                    `toml:"disable_default_sources"`
+	Sources                   map[string]SourceConfig `toml:"sources"`
+	SyncInterval              string                  `toml:"sync_interval"`
 }
 
 // DefaultConfigPath returns ~/.baton/config.toml.
@@ -100,6 +109,55 @@ func (c *ClientConfig) ApplyDefaults() {
 	for i := range c.CursorProjectsDirs {
 		c.CursorProjectsDirs[i] = expandHome(c.CursorProjectsDirs[i])
 	}
+	if len(c.Sources) > 0 {
+		normalized := make(map[string]SourceConfig, len(c.Sources))
+		for name, sc := range c.Sources {
+			key := strings.ToLower(strings.TrimSpace(name))
+			if key == "" {
+				continue
+			}
+			if len(sc.ExtraDirs) > 0 {
+				expanded := make([]string, len(sc.ExtraDirs))
+				for i, d := range sc.ExtraDirs {
+					expanded[i] = expandHome(d)
+				}
+				sc.ExtraDirs = expanded
+			}
+			normalized[key] = sc
+		}
+		c.Sources = normalized
+	}
+}
+
+// SourceEnabled reports whether a named collector source is allowed to run.
+func (c ClientConfig) SourceEnabled(name string) bool {
+	key := strings.ToLower(strings.TrimSpace(name))
+	if sc, ok := c.Sources[key]; ok && sc.Enabled != nil {
+		return *sc.Enabled
+	}
+	if len(c.SourceExtraDirs(key)) > 0 {
+		return true
+	}
+	if c.DisableDefaultSources {
+		return false
+	}
+	return true
+}
+
+// SourceExtraDirs returns normalized extra directories configured for a source.
+func (c ClientConfig) SourceExtraDirs(name string) []string {
+	key := strings.ToLower(strings.TrimSpace(name))
+	sc, ok := c.Sources[key]
+	if !ok || len(sc.ExtraDirs) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(sc.ExtraDirs))
+	for _, d := range sc.ExtraDirs {
+		if expanded := expandHome(d); expanded != "" {
+			out = append(out, expanded)
+		}
+	}
+	return out
 }
 
 // WSLDiscoveryEnabled reports whether Windows should auto-discover Running WSL distros.
@@ -176,7 +234,47 @@ func defaultCursorWorkspaceStorageDir(home string) string {
 	}
 }
 
-func expandHome(p string) string {
+// SaveClientConfig atomically encodes cfg to TOML at path (with private 0600 permissions).
+func SaveClientConfig(path string, cfg ClientConfig) error {
+	if strings.TrimSpace(path) == "" {
+		path = DefaultConfigPath()
+	}
+	path = ExpandHome(path)
+
+	var buf bytes.Buffer
+	buf.WriteString("# Baton client configuration (auto-updated by Baton)\n\n")
+	if err := toml.NewEncoder(&buf).Encode(cfg); err != nil {
+		return fmt.Errorf("encode config %q: %w", path, err)
+	}
+
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("mkdir config dir %q: %w", dir, err)
+	}
+	tmp, err := os.CreateTemp(dir, ".config-*.toml.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp config in %q: %w", dir, err)
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(buf.Bytes()); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("write temp config: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("close temp config: %w", err)
+	}
+	_ = os.Chmod(tmpName, 0o600)
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("replace config %q: %w", path, err)
+	}
+	return nil
+}
+
+// ExpandHome expands leading "~" / "~/" / "~\" prefixes to the current user's home directory.
+func ExpandHome(p string) string {
 	p = strings.TrimSpace(p)
 	if p == "" {
 		return ""
@@ -192,4 +290,8 @@ func expandHome(p string) string {
 		return filepath.Join(home, p[2:])
 	}
 	return p
+}
+
+func expandHome(p string) string {
+	return ExpandHome(p)
 }

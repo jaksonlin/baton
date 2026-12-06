@@ -59,8 +59,16 @@ func TestWebHandlerRoutesAndGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ctrl := &fakeSyncCtrl{status: SyncStatus{Status: "ok", ListenAddr: "127.0.0.1:7788", WSLDistros: []string{"Ubuntu-26.04"}}}
-	cfg := config.ClientConfig{ServerURL: rpcSrv.URL, ServerPubKey: pub, DeviceToken: tok, ListenAddr: "127.0.0.1:7788"}
+	ctrl := &fakeSyncCtrl{status: SyncStatus{Status: "ok", ListenAddr: "127.0.0.1:7788", WSLDistros: []string{"Ubuntu-26.04"}, ActiveSources: []string{"zcode", "claude"}}}
+	disableWSL := false
+	cfg := config.ClientConfig{
+		ServerURL:             rpcSrv.URL,
+		ServerPubKey:          pub,
+		DeviceToken:           tok,
+		ListenAddr:            "127.0.0.1:7788",
+		AutoDiscoverWSL:       &disableWSL,
+		DisableDefaultSources: true,
+	}
 	webSrv := httptest.NewServer(NewHandler(client, cfg, ctrl))
 	defer webSrv.Close()
 
@@ -133,4 +141,92 @@ func TestWebHandlerRoutesAndGuards(t *testing.T) {
 	if !strings.Contains(devOut["config_toml"].(string), "bt_dev_") || !strings.Contains(devOut["mcp_http_json"].(string), "127.0.0.1:7788/mcp") {
 		t.Fatalf("missing generated snippets: %+v", devOut)
 	}
+
+	// Cross-origin POST /api/ingest rejected with 403.
+	badIngestReq, _ := http.NewRequest(http.MethodPost, webSrv.URL+"/api/ingest",
+		strings.NewReader(`{"source_ide":"codex","user_text":"hi","assistant_text":"ok"}`))
+	badIngestReq.Header.Set("Origin", "https://evil.example")
+	badIngestRes, err := webSrv.Client().Do(badIngestReq)
+	if err != nil || badIngestRes.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on cross-origin POST /api/ingest, got %v %v", err, badIngestRes)
+	}
+	_ = badIngestRes.Body.Close()
+
+	// Missing source_ide rejected with 400.
+	missRes, err := http.Post(webSrv.URL+"/api/ingest", "application/json",
+		strings.NewReader(`{"user_text":"hi","assistant_text":"ok"}`))
+	if err != nil || missRes.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 when source_ide is missing, got %v %v", err, missRes)
+	}
+	_ = missRes.Body.Close()
+
+	// POST /api/ingest redacts secrets locally before RPC push and stores in SQLite.
+	ingRes, err := http.Post(webSrv.URL+"/api/ingest", "application/json",
+		strings.NewReader(`{"source_ide":"codex","session_id":"cx-hook-1","workspace":"/tmp/ws","user_text":"WEB_INGEST_MARKER key sk-proj-secret1234567890abcdef","assistant_text":"WEB_INGEST_MARKER reply AIzaSyDummySecretKey1234567890"}`))
+	if err != nil || ingRes.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/ingest failed: %v %v", err, ingRes)
+	}
+	var ingOut struct {
+		Inserted int `json:"inserted"`
+		Skipped  int `json:"skipped"`
+	}
+	_ = json.NewDecoder(ingRes.Body).Decode(&ingOut)
+	_ = ingRes.Body.Close()
+	if ingOut.Inserted != 1 {
+		t.Fatalf("expected inserted=1 from /api/ingest, got %+v", ingOut)
+	}
+
+	hits, err := st.Recall(ctx, store.RecallQuery{Query: "WEB_INGEST_MARKER", Limit: 5})
+	if err != nil || len(hits) == 0 {
+		t.Fatalf("expected WEB_INGEST_MARKER in store, hits=%d err=%v", len(hits), err)
+	}
+	foundRedacted := false
+	for _, h := range hits {
+		if strings.Contains(h.Snippet, "sk-proj-secret") || strings.Contains(h.Snippet, "AIzaSyDummySecret") {
+			t.Fatalf("secret leaked in store snippet: %q", h.Snippet)
+		}
+		if strings.Contains(h.Snippet, "[REDACTED") {
+			foundRedacted = true
+		}
+	}
+	if !foundRedacted {
+		t.Fatalf("expected [REDACTED token marker in stored snippet, got: %#v", hits)
+	}
+
+	// Verify /api/status exposes active_sources.
+	stRes, err := http.Get(webSrv.URL + "/api/status")
+	if err != nil || stRes.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/status failed: %v %v", err, stRes)
+	}
+	var stOut SyncStatus
+	_ = json.NewDecoder(stRes.Body).Decode(&stOut)
+	_ = stRes.Body.Close()
+	if len(stOut.ActiveSources) != 2 || stOut.ActiveSources[0] != "zcode" || stOut.ActiveSources[1] != "claude" {
+		t.Fatalf("unexpected active_sources in /api/status: %v", stOut.ActiveSources)
+	}
+
+	// Verify GET and POST /api/discover work and cross-origin POST /api/sources is rejected with 403.
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		req, _ := http.NewRequest(method, webSrv.URL+"/api/discover", strings.NewReader("{}"))
+		dRes, err := webSrv.Client().Do(req)
+		if err != nil || dRes.StatusCode != http.StatusOK {
+			t.Fatalf("%s /api/discover failed: %v %v", method, err, dRes)
+		}
+		var rep struct {
+			Sources []any `json:"sources"`
+		}
+		_ = json.NewDecoder(dRes.Body).Decode(&rep)
+		_ = dRes.Body.Close()
+		if len(rep.Sources) != 7 {
+			t.Fatalf("%s /api/discover got %d sources, want 7", method, len(rep.Sources))
+		}
+	}
+
+	evilSrcReq, _ := http.NewRequest(http.MethodPost, webSrv.URL+"/api/sources", strings.NewReader(`{}`))
+	evilSrcReq.Header.Set("Origin", "https://evil.example")
+	evilSrcRes, err := webSrv.Client().Do(evilSrcReq)
+	if err != nil || evilSrcRes.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on cross-origin POST /api/sources, got %v %v", err, evilSrcRes)
+	}
+	_ = evilSrcRes.Body.Close()
 }
