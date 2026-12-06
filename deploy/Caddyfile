@@ -1,0 +1,9 @@
+{$BATON_DOMAIN} {
+	handle /api/v1/rpc {
+		reverse_proxy baton:8080
+	}
+	handle /health {
+		reverse_proxy baton:8080
+	}
+	respond 404
+}

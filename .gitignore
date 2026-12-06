@@ -1,0 +1,27 @@
+# Compiled binaries & build artifacts
+/baton
+/baton.exe
+*.exe
+/dist/
+
+# SQLite databases
+*.db
+*.db-wal
+*.db-shm
+
+# Secrets & local config
+.env
+.env.*
+*.key
+config.toml
+briefing.md
+
+# Web frontend
+web/node_modules/
+web/dist/
+internal/web/dist/
+
+# OS & editor clutter
+.DS_Store
+Thumbs.db
+*.swp
