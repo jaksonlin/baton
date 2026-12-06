@@ -76,13 +76,13 @@ try {
 
     $remoteScript = @"
 set -euo pipefail
-sudo mkdir -p '$RemoteReleasesDir'
+sudo mkdir -p "`$(dirname '$RemoteReleasesDir')"
 sudo rm -rf '${RemoteReleasesDir}.next' '${RemoteReleasesDir}.prev'
-sudo mv /tmp/baton-release-stage '${RemoteReleasesDir}.next'
+sudo mv -T /tmp/baton-release-stage '${RemoteReleasesDir}.next'
 sudo chown -R baton:baton '${RemoteReleasesDir}.next'
 sudo chmod 755 '${RemoteReleasesDir}.next'
-if [ -d '$RemoteReleasesDir' ]; then sudo mv '$RemoteReleasesDir' '${RemoteReleasesDir}.prev'; fi
-sudo mv '${RemoteReleasesDir}.next' '$RemoteReleasesDir'
+if sudo test -d '$RemoteReleasesDir'; then sudo mv -T '$RemoteReleasesDir' '${RemoteReleasesDir}.prev'; fi
+sudo mv -T '${RemoteReleasesDir}.next' '$RemoteReleasesDir'
 sudo rm -rf '${RemoteReleasesDir}.prev'
 $upgradeCmd
 "@
