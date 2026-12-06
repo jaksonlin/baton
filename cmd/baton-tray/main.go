@@ -13,7 +13,9 @@ import (
 
 	"baton/internal/config"
 	"baton/internal/daemon"
+	"baton/internal/private"
 	"baton/internal/rpc"
+	"baton/internal/store"
 	"baton/internal/web"
 )
 
@@ -48,11 +50,15 @@ func main() {
 		return
 	}
 
-	var client *rpc.Client
+	var (
+		backend      rpc.Backend
+		localSt      *store.Store
+		backendClose func()
+	)
 	if configured {
-		client, err = rpc.NewClient(cfg.ServerURL, cfg.ServerPubKey, cfg.DeviceToken, nil)
+		backend, localSt, backendClose, err = private.OpenBackend(cfg, nil)
 		if err != nil {
-			showErrorDialog("Baton 配置错误", err.Error())
+			showErrorDialog("Baton 初始化错误", err.Error())
 			os.Exit(2)
 		}
 	}
@@ -67,13 +73,17 @@ func main() {
 		logWriter = logFile
 	}
 	logger := log.New(logWriter, "", log.LstdFlags)
-	d := daemon.New(cfg, client, version, logger)
+	d := daemon.New(cfg, backend, version, logger)
+	if backendClose != nil {
+		d.SetLocalBackend(localSt, backendClose)
+	}
+	defer d.Close()
 	d.SetConfigPath(*cfgPath)
 	if logPath != "" {
 		d.SetLogPath(logPath)
 	}
 
-	if client == nil {
+	if backend == nil {
 		go openSetupWhenReady(ctx, cfg.ListenAddr)
 	}
 

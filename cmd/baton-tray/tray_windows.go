@@ -42,6 +42,7 @@ const (
 	cmdExit          = 1003
 	cmdDetectTools   = 1004
 	cmdOpenLogs      = 1005
+	cmdOpenSettings  = 1006
 )
 
 var (
@@ -278,6 +279,8 @@ func trayWndProc(hwnd windows.Handle, msg uint32, wParam, lParam uintptr) uintpt
 				} else {
 					_ = daemon.OpenBrowser(t.console + "/api/logs")
 				}
+			case cmdOpenSettings:
+				_ = daemon.OpenBrowser(t.console + "/#settings")
 			case cmdSyncNow:
 				go func() { _, _ = t.daemon.TriggerSync(t.ctx) }()
 			case cmdExit:
@@ -323,6 +326,7 @@ func (t *winTray) showMenu() {
 
 	st := t.daemon.Status()
 	appendMenuItem(menuHandle, mfString|mfGrayed, 0, formatTrayStatus(st))
+	appendMenuItem(menuHandle, mfString|mfGrayed, 0, formatTrayModeLine(st))
 	appendMenuItem(menuHandle, mfString|mfGrayed, 0, formatTraySourcesLine(st))
 	_, _, _ = procAppendMenuW.Call(menuHandle, mfSeparator, 0, 0)
 	openLabel := "打开控制台 (127.0.0.1)"
@@ -330,6 +334,7 @@ func (t *winTray) showMenu() {
 		openLabel = "打开首次配对向导..."
 	}
 	appendMenuItem(menuHandle, mfString, cmdOpenUI, openLabel)
+	appendMenuItem(menuHandle, mfString, cmdOpenSettings, "模式与隐私设置...")
 	appendMenuItem(menuHandle, mfString, cmdDetectTools, "探测本机 AI 工具...")
 	appendMenuItem(menuHandle, mfString, cmdOpenLogs, "查看客户端日志")
 	appendMenuItem(menuHandle, mfString, cmdSyncNow, "立即同步")

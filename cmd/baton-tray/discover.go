@@ -30,12 +30,29 @@ func formatTraySourcesLine(st web.SyncStatus) string {
 	return fmt.Sprintf("已探测工具: %d 个 (%s)", len(st.ActiveSources), joined)
 }
 
+func formatTrayModeLine(st web.SyncStatus) string {
+	if st.Status == "unconfigured" {
+		return "模式: 未初始化 (点击配对或启用私有模式)"
+	}
+	if st.Mode == "readonly-private" {
+		if st.RemoteReadEnabled {
+			return "模式: 私有防外发 (云端只读)"
+		}
+		return "模式: 私有防外发 (纯离线)"
+	}
+	return "模式: 读写同步"
+}
+
 func formatTrayTooltip(st web.SyncStatus) string {
 	base := formatTrayStatus(st)
-	if len(st.ActiveSources) > 0 {
-		return fmt.Sprintf("Baton — %s · %d个工具", base, len(st.ActiveSources))
+	prefix := "Baton — "
+	if st.Mode == "readonly-private" {
+		prefix = "Baton [私有防外发] — "
 	}
-	return "Baton — " + base
+	if len(st.ActiveSources) > 0 {
+		return fmt.Sprintf("%s%s · %d个工具", prefix, base, len(st.ActiveSources))
+	}
+	return prefix + base
 }
 
 func formatDiscoveryDialog(rep collector.DiscoveryReport) string {

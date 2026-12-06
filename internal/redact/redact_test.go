@@ -63,3 +63,17 @@ func TestPreserveOrdinaryTextAndTruncateRunes(t *testing.T) {
 		t.Fatalf("unexpected truncated rune string: %q", got)
 	}
 }
+
+func TestTextWithTerms(t *testing.T) {
+	t.Parallel()
+	in := "Pushing Kingdee-ERP notes to git.kingdee.internal and sk-proj-abcdefghijklmnopqrstuvwxyz123456 on KINGDEE.INTERNAL"
+	got := TextWithTerms(in, []string{"", "kingdee.internal", "git.kingdee.internal", "kingdee-erp"})
+	for _, forbidden := range []string{"Kingdee-ERP", "kingdee.internal", "KINGDEE.INTERNAL", "sk-proj-"} {
+		if strings.Contains(got, forbidden) {
+			t.Fatalf("custom/secret term %q survived redaction: %s", forbidden, got)
+		}
+	}
+	if !strings.Contains(got, "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] placeholder in %q", got)
+	}
+}

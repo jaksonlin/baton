@@ -53,6 +53,7 @@ async function refreshStatus() {
     const st = await api("/api/status");
     const dot = document.getElementById("sync-dot");
     const txt = document.getElementById("sync-status-text");
+    const modeBadge = document.getElementById("mode-badge");
     const wsl = document.getElementById("wsl-badge");
     const setupTab = document.getElementById("nav-setup-tab");
 
@@ -76,6 +77,19 @@ async function refreshStatus() {
         txt.textContent = st.last_sync_at
           ? `已同步 (累计推送 ${st.total_pushed})`
           : "就绪";
+      }
+    }
+    if (modeBadge) {
+      if (st.status === "unconfigured") {
+        modeBadge.hidden = true;
+      } else if (st.mode === "readonly-private") {
+        modeBadge.hidden = false;
+        modeBadge.className = "badge paused clickable";
+        modeBadge.textContent = st.remote_read_enabled ? "私有防外发 (云端只读)" : "私有防外发 (纯离线)";
+      } else {
+        modeBadge.hidden = false;
+        modeBadge.className = "badge active clickable";
+        modeBadge.textContent = "读写同步";
       }
     }
     if (st.wsl_distros && st.wsl_distros.length > 0) {
@@ -308,7 +322,7 @@ async function loadMemories() {
 }
 
 async function loadDevicesPage() {
-  await loadDiscovery(false);
+  await Promise.all([loadModeState(), loadDiscovery(false)]);
   try {
     const [sn, ov] = await Promise.all([api("/api/snippets"), api("/api/overview")]);
     document.getElementById("snippet-mcp-http").textContent = sn.mcp_http_json || "";
@@ -450,6 +464,146 @@ document.getElementById("btn-save-sources")?.addEventListener("click", async () 
 });
 
 document.getElementById("sources-badge")?.addEventListener("click", () => switchPage("devices"));
+document.getElementById("mode-badge")?.addEventListener("click", () => switchPage("devices"));
+
+async function loadModeState() {
+  try {
+    const ms = await api("/api/mode");
+    const radios = document.querySelectorAll('input[name="baton-mode"]');
+    radios.forEach((r) => { r.checked = (r.value === ms.mode); });
+    const rr = document.getElementById("mode-remote-read");
+    if (rr) {
+      rr.checked = !!ms.remote_read_enabled;
+      rr.disabled = !ms.has_remote_server;
+    }
+    const terms = document.getElementById("mode-redact-terms");
+    if (terms) terms.value = (ms.redact_terms || []).join("\n");
+    const meta = document.getElementById("mode-db-meta");
+    if (meta) {
+      meta.textContent = ms.mode === "readonly-private"
+        ? `本地私有库: ${ms.private_db_path}`
+        : (ms.server_url ? `远端服务器: ${ms.server_url}` : "尚未绑定远端服务器");
+    }
+    const invCard = document.getElementById("pair-invite-card");
+    const devForm = document.getElementById("dev-create-form");
+    const isPrivate = ms.mode === "readonly-private";
+    if (invCard) invCard.hidden = isPrivate;
+    if (devForm) devForm.hidden = isPrivate;
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+document.getElementById("btn-save-mode")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btn-save-mode");
+  const mode = document.querySelector('input[name="baton-mode"]:checked')?.value || "read-write";
+  const remoteRead = !!document.getElementById("mode-remote-read")?.checked;
+  const rawTerms = document.getElementById("mode-redact-terms")?.value || "";
+  const redactTerms = rawTerms.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+  if (btn) btn.disabled = true;
+  try {
+    await api("/api/mode", {
+      method: "POST",
+      body: JSON.stringify({
+        mode,
+        remote_read_enabled: remoteRead,
+        redact_terms: redactTerms,
+      }),
+    });
+    await refreshStatus();
+    await loadDevicesPage();
+    toast(`已切换至 ${mode === "readonly-private" ? "私有防外发" : "读写同步"} 模式`);
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+document.getElementById("btn-setup-private")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btn-setup-private");
+  if (btn) btn.disabled = true;
+  try {
+    await api("/api/mode", {
+      method: "POST",
+      body: JSON.stringify({ mode: "readonly-private", remote_read_enabled: false }),
+    });
+    await refreshStatus();
+    switchPage("devices");
+    toast("已启用私有防外发模式（所有写入仅保留在本机）");
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+document.getElementById("btn-export-preview")?.addEventListener("click", async () => {
+  const inc = !!document.getElementById("exp-include-tasks")?.checked;
+  try {
+    const res = await api(`/api/export/markdown?include_tasks=${inc ? "1" : "0"}`);
+    const box = document.getElementById("export-preview-box");
+    const meta = document.getElementById("export-preview-meta");
+    const pre = document.getElementById("export-preview-md");
+    if (box) box.hidden = false;
+    if (meta) meta.textContent = `共导出 ${res.count || 0} 条记忆（已脱敏，可直接导入 NotebookLM）`;
+    if (pre) pre.textContent = res.markdown || "";
+  } catch (e) {
+    toast(e.message);
+  }
+});
+
+document.getElementById("btn-export-download")?.addEventListener("click", () => {
+  const inc = !!document.getElementById("exp-include-tasks")?.checked;
+  window.location.href = `/api/export/markdown?download=1&include_tasks=${inc ? "1" : "0"}`;
+});
+
+document.getElementById("btn-export-copy")?.addEventListener("click", async () => {
+  const txt = document.getElementById("export-preview-md")?.textContent || "";
+  if (!txt) return;
+  try {
+    await navigator.clipboard.writeText(txt);
+    toast("已复制到剪贴板");
+  } catch (e) {
+    toast("复制失败，请手动全选或点下载 .md");
+  }
+});
+
+document.getElementById("btn-toggle-import")?.addEventListener("click", () => {
+  const box = document.getElementById("import-md-box");
+  if (box) box.hidden = !box.hidden;
+});
+
+document.getElementById("import-md-file")?.addEventListener("change", async (ev) => {
+  const f = ev.target.files?.[0];
+  if (!f) return;
+  const txt = await f.text();
+  const area = document.getElementById("import-md-text");
+  if (area) area.value = txt;
+});
+
+document.getElementById("btn-import-submit")?.addEventListener("click", async () => {
+  const md = document.getElementById("import-md-text")?.value || "";
+  const btn = document.getElementById("btn-import-submit");
+  if (!md.trim()) {
+    toast("请先输入或选择 Markdown 内容");
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api("/api/import/markdown", {
+      method: "POST",
+      body: JSON.stringify({ markdown: md }),
+    });
+    toast(`导入完成：新增 ${res.imported} 条，跳过重复 ${res.skipped} 条`);
+    document.getElementById("import-md-text").value = "";
+    loadMemories();
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
 
 async function probePairServer(inputVal) {
   const fpBox = document.getElementById("pair-fp-box");
@@ -552,7 +706,7 @@ document.getElementById("btn-create-invite")?.addEventListener("click", async ()
   const st = await refreshStatus();
   if (st && st.status === "unconfigured") {
     switchPage("setup");
-  } else if (window.location.hash === "#devices") {
+  } else if (window.location.hash === "#devices" || window.location.hash === "#settings") {
     switchPage("devices");
   } else if (window.location.hash === "#setup") {
     switchPage("setup");

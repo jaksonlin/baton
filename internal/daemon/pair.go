@@ -10,6 +10,7 @@ import (
 	"baton/internal/config"
 	"baton/internal/crypto"
 	"baton/internal/mcp"
+	"baton/internal/private"
 	"baton/internal/rpc"
 	"baton/internal/syncer"
 	"baton/internal/web"
@@ -83,11 +84,6 @@ func (d *Daemon) CompletePairing(ctx context.Context, req web.PairCompleteReques
 		return web.PairCompleteResponse{}, web.ValidationError{Msg: err.Error()}
 	}
 
-	client, err := rpc.NewClient(serverURL, serverPubKey, claimed.Token, d.httpClient)
-	if err != nil {
-		return web.PairCompleteResponse{}, err
-	}
-
 	d.cfgMu.Lock()
 	nextCfg := cloneClientConfig(d.cfg)
 	nextCfg.ServerURL = serverURL
@@ -95,20 +91,36 @@ func (d *Daemon) CompletePairing(ctx context.Context, req web.PairCompleteReques
 	nextCfg.DeviceToken = claimed.Token
 	nextCfg.ApplyDefaults()
 
+	backend, localSt, closer, err := private.OpenBackend(nextCfg, d.httpClient)
+	if err != nil {
+		d.cfgMu.Unlock()
+		return web.PairCompleteResponse{}, err
+	}
 	if d.cfgPath != "" {
 		if err := config.SaveClientConfig(d.cfgPath, nextCfg); err != nil {
 			d.cfgMu.Unlock()
+			closer()
 			return web.PairCompleteResponse{}, err
 		}
 	}
+	prevCloser := d.backendClose
 	d.cfg = nextCfg
-	d.client = client
-	d.syncer = syncer.NewSyncer(nextCfg, client, d.logger)
-	d.mcpSrv = mcp.NewServer(client, d.version)
+	d.client = backend
+	d.localStore = localSt
+	d.backendClose = closer
+	d.syncer = syncer.NewSyncer(nextCfg, backend, d.logger)
+	d.mcpSrv = mcp.NewServer(backend, d.version)
 	d.cfgMu.Unlock()
+
+	if prevCloser != nil {
+		prevCloser()
+	}
 
 	d.updateStatus(func(s *web.SyncStatus) {
 		s.Status = "ok"
+		s.Mode = nextCfg.EffectiveMode()
+		s.RemoteReadEnabled = nextCfg.RemoteReadAllowed()
+		s.HasRemoteServer = nextCfg.HasRemoteServer()
 		s.LastError = ""
 	})
 	d.rebuildHandler()

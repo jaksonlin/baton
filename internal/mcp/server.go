@@ -15,13 +15,13 @@ import (
 
 // Server exposes Baton's 6 cross-device cognitive tools over stdio JSON-RPC 2.0 (MCP).
 type Server struct {
-	client  *rpc.Client
+	client  rpc.Backend
 	version string
 	outMu   sync.Mutex
 }
 
-// NewServer constructs a stdio MCP server backed by an encrypted rpc.Client.
-func NewServer(client *rpc.Client, version string) *Server {
+// NewServer constructs a stdio MCP server backed by an rpc.Backend.
+func NewServer(client rpc.Backend, version string) *Server {
 	if strings.TrimSpace(version) == "" {
 		version = "dev"
 	}

@@ -24,6 +24,15 @@ func TestFormatTrayStatus(t *testing.T) {
 func TestTrayDiscoveryFormatting(t *testing.T) {
 	t.Parallel()
 
+	if line := formatTrayModeLine(web.SyncStatus{Mode: "readonly-private", RemoteReadEnabled: false}); !strings.Contains(line, "纯离线") {
+		t.Fatalf("unexpected offline private mode line: %s", line)
+	}
+	if line := formatTrayModeLine(web.SyncStatus{Mode: "readonly-private", RemoteReadEnabled: true}); !strings.Contains(line, "云端只读") {
+		t.Fatalf("unexpected readonly remote mode line: %s", line)
+	}
+	if tip := formatTrayTooltip(web.SyncStatus{Mode: "readonly-private", TotalPushed: 2, LastSyncAt: "2026-12-06T00:00:00Z"}); !strings.Contains(tip, "[私有防外发]") {
+		t.Fatalf("unexpected readonly tooltip: %s", tip)
+	}
 	if line := formatTraySourcesLine(web.SyncStatus{Status: "unconfigured"}); !strings.Contains(line, "配对") {
 		t.Fatalf("unexpected unconfigured sources line: %s", line)
 	}

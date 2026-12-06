@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -18,23 +19,26 @@ import (
 	"baton/internal/config"
 	"baton/internal/mcp"
 	"baton/internal/rpc"
+	"baton/internal/store"
 	"baton/internal/syncer"
 	"baton/internal/web"
 )
 
 // Daemon runs the unified local client: background IDE sync + 127.0.0.1:7788 (Web UI, /mcp, /health).
 type Daemon struct {
-	cfgMu      sync.RWMutex
-	cfg        config.ClientConfig
-	cfgPath    string
-	logPath    string
-	version    string
-	httpClient *http.Client
-	client     *rpc.Client
-	syncer     *syncer.Syncer
-	mcpSrv     *mcp.Server
-	logger     *log.Logger
-	onStatus   func(web.SyncStatus)
+	cfgMu        sync.RWMutex
+	cfg          config.ClientConfig
+	cfgPath      string
+	logPath      string
+	version      string
+	httpClient   *http.Client
+	client       rpc.Backend
+	localStore   *store.Store
+	backendClose func()
+	syncer       *syncer.Syncer
+	mcpSrv       *mcp.Server
+	logger       *log.Logger
+	onStatus     func(web.SyncStatus)
 
 	handlerMu     sync.RWMutex
 	activeHandler http.Handler
@@ -80,18 +84,40 @@ func (d *Daemon) ReadLogs(maxLines int) (string, string, error) {
 	return p, content, err
 }
 
+// SetLocalBackend attaches a private SQLite store and cleanup callback owned by this Daemon.
+func (d *Daemon) SetLocalBackend(st *store.Store, closer func()) {
+	d.cfgMu.Lock()
+	d.localStore = st
+	d.backendClose = closer
+	d.cfgMu.Unlock()
+}
+
+// Close releases any owned local backend resources (such as private.db).
+func (d *Daemon) Close() {
+	d.cfgMu.Lock()
+	closer := d.backendClose
+	d.backendClose = nil
+	d.localStore = nil
+	d.cfgMu.Unlock()
+	if closer != nil {
+		closer()
+	}
+}
+
 // New constructs a unified local Daemon. If client == nil, Daemon starts in "unconfigured" pairing-wizard mode.
-func New(cfg config.ClientConfig, client *rpc.Client, version string, logger *log.Logger) *Daemon {
+func New(cfg config.ClientConfig, client rpc.Backend, version string, logger *log.Logger) *Daemon {
 	if strings.TrimSpace(cfg.ListenAddr) == "" {
 		cfg.ListenAddr = "127.0.0.1:7788"
 	}
 	if logger == nil {
 		logger = log.Default()
 	}
+	nilClient := isNilBackend(client)
 	initialStatus := "ok"
 	var syn *syncer.Syncer
 	var mcpSrv *mcp.Server
-	if client == nil {
+	if nilClient {
+		client = nil
 		initialStatus = "unconfigured"
 	} else {
 		syn = syncer.NewSyncer(cfg, client, logger)
@@ -106,16 +132,27 @@ func New(cfg config.ClientConfig, client *rpc.Client, version string, logger *lo
 		logger:   logger,
 		pairedCh: make(chan struct{}),
 		status: web.SyncStatus{
-			Status:     initialStatus,
-			PID:        os.Getpid(),
-			ListenAddr: cfg.ListenAddr,
+			Status:            initialStatus,
+			Mode:              cfg.EffectiveMode(),
+			RemoteReadEnabled: cfg.RemoteReadAllowed(),
+			HasRemoteServer:   cfg.HasRemoteServer(),
+			PID:               os.Getpid(),
+			ListenAddr:        cfg.ListenAddr,
 		},
 	}
-	if client != nil {
+	if !nilClient {
 		d.pairOnce.Do(func() { close(d.pairedCh) })
 	}
 	d.rebuildHandler()
 	return d
+}
+
+func isNilBackend(b rpc.Backend) bool {
+	if b == nil {
+		return true
+	}
+	v := reflect.ValueOf(b)
+	return v.Kind() == reflect.Ptr && v.IsNil()
 }
 
 // SetOnStatus registers a callback fired whenever sync status changes (used by tray tooltips).
@@ -299,6 +336,7 @@ func (d *Daemon) ServeListener(ctx context.Context, ln net.Listener) error {
 	_ = httpSrv.Shutdown(shutdownCtx)
 	wg.Wait()
 	d.bgWG.Wait()
+	d.Close()
 	return serveErr
 }
 

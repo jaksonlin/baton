@@ -181,3 +181,43 @@ func TestPairCLIFromServerAndInvite(t *testing.T) {
 		t.Fatalf("baton pair --invite failed (exit=%d): out=%s err=%s", exitCode, out.String(), errBuf.String())
 	}
 }
+
+func TestExportAndImportCLIInPrivateMode(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.toml")
+	privDB := filepath.Join(tmp, "private.db")
+	mdPath := filepath.Join(tmp, "notes.md")
+
+	cfgRaw := fmt.Sprintf("mode = %q\nprivate_db_path = %q\nredact_terms = [\"SecretProj\"]\n",
+		config.ModeReadOnlyPrivate, privDB)
+	if err := os.WriteFile(cfgPath, []byte(cfgRaw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	seedMD := "# Notes\n- **[decision | global]** Use clean helper in SecretProj\n- Portable test technique\n"
+	if err := os.WriteFile(mdPath, []byte(seedMD), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := run(ctx, []string{"import", "--config", cfgPath, "--file", mdPath}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "imported=2") {
+		t.Fatalf("baton import failed (code=%d): out=%s err=%s", code, out.String(), errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	exportOutPath := filepath.Join(tmp, "exported.md")
+	if code := run(ctx, []string{"export", "--config", cfgPath, "--out", exportOutPath}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "exported=2") {
+		t.Fatalf("baton export failed (code=%d): out=%s err=%s", code, out.String(), errBuf.String())
+	}
+	b, err := os.ReadFile(exportOutPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "SecretProj") || !strings.Contains(string(b), "Portable test technique") {
+		t.Fatalf("unexpected exported file content:\n%s", string(b))
+	}
+}

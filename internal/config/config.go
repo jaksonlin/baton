@@ -13,6 +13,11 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
+const (
+	ModeReadWrite       = "read-write"
+	ModeReadOnlyPrivate = "readonly-private"
+)
+
 // SourceConfig overrides discovery for an individual collector source under [sources.<name>].
 type SourceConfig struct {
 	Enabled   *bool    `toml:"enabled"`
@@ -21,9 +26,13 @@ type SourceConfig struct {
 
 // ClientConfig holds settings loaded from ~/.baton/config.toml for baton daemon, tray, sync, and mcp.
 type ClientConfig struct {
+	Mode                      string                  `toml:"mode"`
 	ServerURL                 string                  `toml:"server_url"`
 	ServerPubKey              string                  `toml:"server_pubkey"`
 	DeviceToken               string                  `toml:"device_token"`
+	PrivateDBPath             string                  `toml:"private_db_path"`
+	RemoteReadEnabled         *bool                   `toml:"remote_read_enabled"`
+	RedactTerms               []string                `toml:"redact_terms"`
 	ListenAddr                string                  `toml:"listen_addr"`
 	BriefingPath              string                  `toml:"briefing_path"`
 	CursorsPath               string                  `toml:"cursors_path"`
@@ -53,6 +62,48 @@ func DefaultLogPath() string {
 	return filepath.Join(filepath.Dir(DefaultConfigPath()), "baton.log")
 }
 
+// DefaultPrivateDBPath returns ~/.baton/private.db.
+func DefaultPrivateDBPath() string {
+	return filepath.Join(filepath.Dir(DefaultConfigPath()), "private.db")
+}
+
+// EffectiveMode normalizes Mode to either "readonly-private" or "read-write".
+func (c ClientConfig) EffectiveMode() string {
+	if strings.EqualFold(strings.TrimSpace(c.Mode), ModeReadOnlyPrivate) {
+		return ModeReadOnlyPrivate
+	}
+	return ModeReadWrite
+}
+
+// IsReadOnlyPrivate reports whether this client is airgapped from remote writes and persists to private.db.
+func (c ClientConfig) IsReadOnlyPrivate() bool {
+	return c.EffectiveMode() == ModeReadOnlyPrivate
+}
+
+// HasRemoteServer reports whether remote RPC server credentials are configured.
+func (c ClientConfig) HasRemoteServer() bool {
+	return strings.TrimSpace(c.ServerURL) != "" &&
+		strings.TrimSpace(c.ServerPubKey) != "" &&
+		strings.TrimSpace(c.DeviceToken) != ""
+}
+
+// RemoteReadAllowed reports whether readonly queries may pull from the configured remote server.
+// In readonly-private mode this fails closed (false) unless remote credentials exist AND RemoteReadEnabled is explicitly true.
+func (c ClientConfig) RemoteReadAllowed() bool {
+	if !c.HasRemoteServer() {
+		return false
+	}
+	if !c.IsReadOnlyPrivate() {
+		return true
+	}
+	return c.RemoteReadEnabled != nil && *c.RemoteReadEnabled
+}
+
+// IsReady reports whether the config can operate immediately (either paired read-write or readonly-private).
+func (c ClientConfig) IsReady() bool {
+	return c.IsReadOnlyPrivate() || c.HasRemoteServer()
+}
+
 // LoadClientConfig parses a TOML config file and fills OS-specific defaults.
 func LoadClientConfig(path string) (ClientConfig, error) {
 	if strings.TrimSpace(path) == "" {
@@ -65,6 +116,9 @@ func LoadClientConfig(path string) (ClientConfig, error) {
 		return ClientConfig{}, fmt.Errorf("load config %q: %w", path, err)
 	}
 	cfg.ApplyDefaults()
+	if cfg.IsReadOnlyPrivate() {
+		return cfg, nil
+	}
 	if strings.TrimSpace(cfg.ServerURL) == "" {
 		return ClientConfig{}, fmt.Errorf("config %q: server_url is required", path)
 	}
@@ -77,7 +131,7 @@ func LoadClientConfig(path string) (ClientConfig, error) {
 	return cfg, nil
 }
 
-// LoadClientConfigOptional loads TOML if present and reports whether server_url, server_pubkey, and device_token are all populated.
+// LoadClientConfigOptional loads TOML if present and reports whether the config is ready (paired or readonly-private).
 // When the config file does not exist yet, it returns default-populated ClientConfig with configured=false and err=nil.
 func LoadClientConfigOptional(path string) (ClientConfig, bool, error) {
 	if strings.TrimSpace(path) == "" {
@@ -94,10 +148,7 @@ func LoadClientConfigOptional(path string) (ClientConfig, bool, error) {
 		return ClientConfig{}, false, fmt.Errorf("load config %q: %w", path, err)
 	}
 	cfg.ApplyDefaults()
-	configured := strings.TrimSpace(cfg.ServerURL) != "" &&
-		strings.TrimSpace(cfg.ServerPubKey) != "" &&
-		strings.TrimSpace(cfg.DeviceToken) != ""
-	return cfg, configured, nil
+	return cfg, cfg.IsReady(), nil
 }
 
 // ApplyDefaults populates missing local paths and expands "~/" prefixes.
@@ -105,6 +156,10 @@ func (c *ClientConfig) ApplyDefaults() {
 	home, _ := os.UserHomeDir()
 	batonDir := filepath.Join(home, ".baton")
 
+	c.Mode = c.EffectiveMode()
+	if strings.TrimSpace(c.PrivateDBPath) == "" {
+		c.PrivateDBPath = filepath.Join(batonDir, "private.db")
+	}
 	if strings.TrimSpace(c.ListenAddr) == "" {
 		c.ListenAddr = "127.0.0.1:7788"
 	}
@@ -127,11 +182,29 @@ func (c *ClientConfig) ApplyDefaults() {
 		c.SyncInterval = "15s"
 	}
 
+	c.PrivateDBPath = expandHome(c.PrivateDBPath)
 	c.BriefingPath = expandHome(c.BriefingPath)
 	c.CursorsPath = expandHome(c.CursorsPath)
 	c.AntigravityDir = expandHome(c.AntigravityDir)
 	c.CursorProjectsDir = expandHome(c.CursorProjectsDir)
 	c.CursorWorkspaceStorageDir = expandHome(c.CursorWorkspaceStorageDir)
+	if len(c.RedactTerms) > 0 {
+		clean := make([]string, 0, len(c.RedactTerms))
+		seen := make(map[string]struct{}, len(c.RedactTerms))
+		for _, t := range c.RedactTerms {
+			t = strings.TrimSpace(t)
+			if t == "" {
+				continue
+			}
+			key := strings.ToLower(t)
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			clean = append(clean, t)
+		}
+		c.RedactTerms = clean
+	}
 	for i := range c.AntigravityDirs {
 		c.AntigravityDirs[i] = expandHome(c.AntigravityDirs[i])
 	}

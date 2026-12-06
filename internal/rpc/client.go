@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"baton/internal/crypto"
@@ -22,6 +23,17 @@ type Client struct {
 	deviceToken string
 	httpClient  *http.Client
 	now         func() time.Time
+	readOnly    atomic.Bool
+}
+
+// SetReadOnly toggles the hard fail-closed outbound write guard on this client.
+func (c *Client) SetReadOnly(ro bool) {
+	c.readOnly.Store(ro)
+}
+
+// IsReadOnly reports whether this client blocks all non-readonly RPC calls before network I/O.
+func (c *Client) IsReadOnly() bool {
+	return c.readOnly.Load()
 }
 
 // NewClient constructs a pinned encrypted RPC client.
@@ -52,6 +64,9 @@ func NewClient(serverURL, serverPubB64, deviceToken string, httpClient *http.Cli
 
 // Call encrypts reqBody, transmits it to POST /api/v1/rpc, verifies the server's response AEAD, and decodes respOut.
 func (c *Client) Call(ctx context.Context, op string, reqBody any, respOut any) error {
+	if c.readOnly.Load() && !IsReadOnlyOp(op) {
+		return fmt.Errorf("%w: %s", ErrReadOnlyClient, op)
+	}
 	return callEncryptedRPC(ctx, c.baseURL, c.serverPub, c.deviceToken, op, reqBody, respOut, c.httpClient, c.now)
 }
 

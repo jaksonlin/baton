@@ -14,6 +14,7 @@ import (
 
 	"baton/internal/config"
 	"baton/internal/daemon"
+	"baton/internal/private"
 	"baton/internal/redact"
 	"baton/internal/rpc"
 	"baton/internal/web"
@@ -99,6 +100,10 @@ func runIngest(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		cfg.ListenAddr = strings.TrimSpace(*listenFlag)
 	}
 
+	req.UserText = strings.TrimSpace(redact.TruncateRunes(redact.TextWithTerms(req.UserText, cfg.RedactTerms), 6000))
+	req.AssistantText = strings.TrimSpace(redact.TruncateRunes(redact.TextWithTerms(req.AssistantText, cfg.RedactTerms), 6000))
+	req.Workspace = redact.TextWithTerms(strings.TrimSpace(req.Workspace), cfg.RedactTerms)
+
 	var resp rpc.SyncTurnsResponse
 	if _, ok := daemon.CheckHealth(cfg.ListenAddr); ok {
 		resp, err = postIngestToDaemon(ctx, cfg.ListenAddr, req)
@@ -146,17 +151,18 @@ func postIngestToDaemon(ctx context.Context, listenAddr string, req web.IngestTu
 }
 
 func pushIngestViaRPC(ctx context.Context, cfg config.ClientConfig, req web.IngestTurnRequest) (rpc.SyncTurnsResponse, error) {
-	client, err := rpc.NewClient(cfg.ServerURL, cfg.ServerPubKey, cfg.DeviceToken, nil)
+	backend, _, closer, err := private.OpenBackend(cfg, nil)
 	if err != nil {
 		return rpc.SyncTurnsResponse{}, err
 	}
+	defer closer()
 	createdAt := time.Now().UTC()
 	if req.CreatedAt != "" {
 		if parsed, err := time.Parse(time.RFC3339Nano, req.CreatedAt); err == nil {
 			createdAt = parsed.UTC()
 		}
 	}
-	return client.SyncTurns(ctx, rpc.SyncTurnsRequest{
+	return backend.SyncTurns(ctx, rpc.SyncTurnsRequest{
 		Turns: []rpc.SyncTurnInput{{
 			SourceIDE:     req.SourceIDE,
 			SessionID:     req.SessionID,

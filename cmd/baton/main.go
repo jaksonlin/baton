@@ -55,6 +55,10 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		err = runMCP(ctx, args[1:], stdin, stdout, stderr)
 	case "token":
 		err = runToken(ctx, args[1:], stdout, stderr)
+	case "export":
+		err = runExport(ctx, args[1:], stdout, stderr)
+	case "import":
+		err = runImport(ctx, args[1:], stdin, stdout, stderr)
 	case "ui":
 		err = runUI(ctx, args[1:], stdout, stderr)
 	case "backup":
@@ -87,6 +91,8 @@ Commands:
   ingest    Push one sanitized turn directly (hook helper for external CLIs)
   mcp       Start local stdio MCP server for Antigravity / Cursor
   ui        Open or start local 127.0.0.1 console over encrypted RPC
+  export    Export sanitized memories to NotebookLM-ready Markdown
+  import    Import curated Markdown bullets into active Baton backend
   token     Manage per-device access tokens (create | list | revoke)
   backup    Create an online SQLite backup (M3)
   version   Print version`)

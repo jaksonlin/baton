@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"baton/internal/config"
 	"baton/internal/redact"
 	"baton/internal/rpc"
 )
@@ -24,9 +25,9 @@ type IngestTurnRequest struct {
 	CreatedAt     string   `json:"created_at,omitempty"`
 }
 
-func handleIngest(client *rpc.Client) http.HandlerFunc {
+func handleIngest(client rpc.Backend, cfg config.ClientConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if client == nil {
+		if isNilBackend(client) {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "rpc client unavailable"})
 			return
 		}
@@ -40,8 +41,8 @@ func handleIngest(client *rpc.Client) http.HandlerFunc {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "source_ide is required"})
 			return
 		}
-		userClean := strings.TrimSpace(redact.TruncateRunes(redact.Text(req.UserText), 6000))
-		assistantClean := strings.TrimSpace(redact.TruncateRunes(redact.Text(req.AssistantText), 6000))
+		userClean := strings.TrimSpace(redact.TruncateRunes(redact.TextWithTerms(req.UserText, cfg.RedactTerms), 6000))
+		assistantClean := strings.TrimSpace(redact.TruncateRunes(redact.TextWithTerms(req.AssistantText, cfg.RedactTerms), 6000))
 		if userClean == "" && assistantClean == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "user_text or assistant_text is required"})
 			return
@@ -67,7 +68,7 @@ func handleIngest(client *rpc.Client) http.HandlerFunc {
 				SourceIDE:     sourceIDE,
 				SessionID:     sessionID,
 				TurnSeq:       turnSeq,
-				Workspace:     redact.Text(strings.TrimSpace(req.Workspace)),
+				Workspace:     redact.TextWithTerms(strings.TrimSpace(req.Workspace), cfg.RedactTerms),
 				GitBranch:     strings.TrimSpace(req.GitBranch),
 				ChangedFiles:  req.ChangedFiles,
 				UserText:      userClean,

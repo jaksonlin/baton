@@ -171,3 +171,29 @@ func TestLoadClientConfigOptionalMissingAndIncomplete(t *testing.T) {
 		t.Fatalf("expected configured=false err=nil for partial config, got configured=%v err=%v", configured, err)
 	}
 }
+
+func TestReadOnlyPrivateModeConfigWithoutServer(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.toml")
+	raw := `
+mode = "readonly-private"
+redact_terms = ["Kingdee", "erp.internal", "kingdee"]
+`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadClientConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadClientConfig in readonly-private without server failed: %v", err)
+	}
+	if !cfg.IsReadOnlyPrivate() || cfg.HasRemoteServer() || cfg.RemoteReadAllowed() || !cfg.IsReady() {
+		t.Fatalf("unexpected mode state: %+v", cfg)
+	}
+	if len(cfg.RedactTerms) != 2 {
+		t.Fatalf("expected deduplicated RedactTerms, got %v", cfg.RedactTerms)
+	}
+	_, configured, err := LoadClientConfigOptional(cfgPath)
+	if err != nil || !configured {
+		t.Fatalf("LoadClientConfigOptional = configured:%v err:%v, want true/nil", configured, err)
+	}
+}

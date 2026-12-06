@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -20,16 +21,19 @@ var staticFS embed.FS
 
 // SyncStatus reports live local daemon & sync state to the Web UI and /health.
 type SyncStatus struct {
-	Status        string   `json:"status"`
-	PID           int      `json:"pid"`
-	Syncing       bool     `json:"syncing"`
-	LastSyncAt    string   `json:"last_sync_at,omitempty"`
-	LastError     string   `json:"last_error,omitempty"`
-	LastInserted  int      `json:"last_inserted"`
-	TotalPushed   int      `json:"total_pushed"`
-	WSLDistros    []string `json:"wsl_distros,omitempty"`
-	ActiveSources []string `json:"active_sources,omitempty"`
-	ListenAddr    string   `json:"listen_addr"`
+	Status            string   `json:"status"`
+	Mode              string   `json:"mode,omitempty"`
+	RemoteReadEnabled bool     `json:"remote_read_enabled"`
+	HasRemoteServer   bool     `json:"has_remote_server"`
+	PID               int      `json:"pid"`
+	Syncing           bool     `json:"syncing"`
+	LastSyncAt        string   `json:"last_sync_at,omitempty"`
+	LastError         string   `json:"last_error,omitempty"`
+	LastInserted      int      `json:"last_inserted"`
+	TotalPushed       int      `json:"total_pushed"`
+	WSLDistros        []string `json:"wsl_distros,omitempty"`
+	ActiveSources     []string `json:"active_sources,omitempty"`
+	ListenAddr        string   `json:"listen_addr"`
 }
 
 // SyncController lets the Web console query status and trigger an immediate sync pass.
@@ -38,8 +42,8 @@ type SyncController interface {
 	TriggerSync(ctx context.Context) (SyncStatus, error)
 }
 
-// NewHandler serves the embedded 4-page local console and proxies all reads/writes over encrypted RPC.
-func NewHandler(client *rpc.Client, cfg config.ClientConfig, ctrl SyncController) http.Handler {
+// NewHandler serves the embedded local console and proxies all reads/writes through rpc.Backend.
+func NewHandler(client rpc.Backend, cfg config.ClientConfig, ctrl SyncController) http.Handler {
 	sub, err := fs.Sub(staticFS, "static")
 	if err != nil {
 		panic("web: embed static sub failed: " + err.Error())
@@ -53,7 +57,13 @@ func NewHandler(client *rpc.Client, cfg config.ClientConfig, ctrl SyncController
 
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
 		if ctrl == nil {
-			writeJSON(w, http.StatusOK, SyncStatus{Status: "ui-only", ListenAddr: cfg.ListenAddr})
+			writeJSON(w, http.StatusOK, SyncStatus{
+				Status:            "ui-only",
+				Mode:              cfg.EffectiveMode(),
+				RemoteReadEnabled: cfg.RemoteReadAllowed(),
+				HasRemoteServer:   cfg.HasRemoteServer(),
+				ListenAddr:        cfg.ListenAddr,
+			})
 			return
 		}
 		writeJSON(w, http.StatusOK, ctrl.Status())
@@ -218,10 +228,11 @@ func NewHandler(client *rpc.Client, cfg config.ClientConfig, ctrl SyncController
 		})
 	})
 
-	mux.HandleFunc("POST /api/ingest", handleIngest(client))
+	mux.HandleFunc("POST /api/ingest", handleIngest(client, cfg))
 	mountDiscoverRoutes(mux, cfg, ctrl)
 	mountPairRoutes(mux, ctrl)
 	mountLogRoute(mux, ctrl)
+	mountModeRoutes(mux, cfg, ctrl)
 
 	return localGuard(mux)
 }
@@ -300,11 +311,19 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func requireClient(w http.ResponseWriter, client *rpc.Client) bool {
-	if client != nil {
+func isNilBackend(client rpc.Backend) bool {
+	if client == nil {
 		return true
 	}
-	writeErr(w, http.StatusServiceUnavailable, "尚未配对服务器，请先完成首次连接")
+	v := reflect.ValueOf(client)
+	return v.Kind() == reflect.Ptr && v.IsNil()
+}
+
+func requireClient(w http.ResponseWriter, client rpc.Backend) bool {
+	if !isNilBackend(client) {
+		return true
+	}
+	writeErr(w, http.StatusServiceUnavailable, "尚未配对服务器，请先完成首次连接或切换至私有模式")
 	return false
 }
 

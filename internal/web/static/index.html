@@ -12,6 +12,7 @@
       <span class="dot" id="sync-dot"></span>
       <strong>Baton</strong>
       <span class="badge" id="sync-status-text">检查中...</span>
+      <span class="badge clickable" id="mode-badge" title="点击配置运行模式与隐私防外发" hidden></span>
       <span class="badge muted" id="wsl-badge" hidden></span>
       <span class="badge muted clickable" id="sources-badge" title="点击查看与配置本机探测工具" hidden></span>
     </div>
@@ -20,7 +21,7 @@
       <button data-page="overview" class="active">概览</button>
       <button data-page="task">任务时间线</button>
       <button data-page="memories">记忆与纠偏</button>
-      <button data-page="devices">设备与接入</button>
+      <button data-page="devices">设置与接入</button>
     </nav>
     <div class="actions">
       <button id="btn-sync" class="btn primary">立即同步</button>
@@ -50,6 +51,14 @@
           <button type="submit" id="btn-pair-submit" class="btn primary">协商配对并启动同步</button>
         </div>
       </form>
+
+      <div class="card form-grid">
+        <strong>或启用「私有防外发 + 本地库」模式（适合公司办公机，无需服务器）</strong>
+        <div class="muted">本机自动采集与 Agent 总结的记忆仅保存在 <code>~/.baton/private.db</code>，零外发，且支持导出为脱敏 Markdown 交给 NotebookLM。</div>
+        <div class="row end">
+          <button type="button" id="btn-setup-private" class="btn">直接启用私有模式</button>
+        </div>
+      </div>
     </section>
 
     <section id="page-overview" class="page active">
@@ -113,12 +122,69 @@
         </div>
       </form>
 
+      <div class="card form-grid" id="export-import-card">
+        <div class="row" style="justify-content:space-between">
+          <div>
+            <strong>通用知识导出 / 导入（NotebookLM 友好 Markdown）</strong>
+            <div class="muted">导出前自动按内置规则与自定义脱敏词清洗，回家整理后可再批量导入。</div>
+          </div>
+          <div class="row">
+            <label class="row muted" style="cursor:pointer">
+              <input type="checkbox" id="exp-include-tasks">
+              <span>含任务进展</span>
+            </label>
+            <button type="button" id="btn-export-preview" class="btn">预览导出</button>
+            <button type="button" id="btn-export-download" class="btn primary">下载 .md</button>
+            <button type="button" id="btn-toggle-import" class="btn">导入 .md</button>
+          </div>
+        </div>
+        <div id="export-preview-box" class="stack" hidden>
+          <div class="row" style="justify-content:space-between">
+            <span class="muted" id="export-preview-meta"></span>
+            <button type="button" id="btn-export-copy" class="btn">复制 Markdown</button>
+          </div>
+          <pre id="export-preview-md" style="max-height:260px;overflow:auto"></pre>
+        </div>
+        <div id="import-md-box" class="stack" hidden>
+          <div class="row" style="justify-content:space-between">
+            <span class="muted">选择本地 `.md` 文件或直接粘贴整理好的 Markdown 列表项：</span>
+            <input type="file" id="import-md-file" accept=".md,.markdown,.txt">
+          </div>
+          <textarea id="import-md-text" rows="4" placeholder="- **[decision | global]** 结论内容...&#10;- 普通要点也会自动作为 fact 导入"></textarea>
+          <div class="row end">
+            <button type="button" id="btn-import-submit" class="btn primary">批量导入（自动去重与脱敏）</button>
+          </div>
+        </div>
+      </div>
+
       <div id="memories-list" class="stack"></div>
     </section>
 
     <section id="page-devices" class="page">
       <div class="section-head">
-        <h2>设备与接入配置</h2>
+        <h2>运行模式、隐私防外发与设备设置</h2>
+      </div>
+
+      <div class="card form-grid" id="mode-card">
+        <strong>客户端运行模式</strong>
+        <label class="row" style="cursor:pointer">
+          <input type="radio" name="baton-mode" value="read-write">
+          <span><strong>读写同步</strong> <span class="muted">— 个人主力机：正常加密同步会话与云端记忆</span></span>
+        </label>
+        <label class="row" style="cursor:pointer">
+          <input type="radio" name="baton-mode" value="readonly-private">
+          <span><strong>只读 + 私有防外发</strong> <span class="muted">— 公司办公机：所有写入只进本地 <code>private.db</code>，从协议与代码层彻底阻断向远端写入</span></span>
+        </label>
+        <label class="row muted" id="mode-remote-read-wrap" style="cursor:pointer;padding-left:22px">
+          <input type="checkbox" id="mode-remote-read">
+          <span>在私有模式下允许只读拉取云端个人经验（需已配对服务器；关闭则 100% 离线零出网）</span>
+        </label>
+        <label class="muted">自定义脱敏词（每行一个，如公司内网域名、Git 地址或内部项目名，导出与本机采集均自动替换为 [REDACTED]）</label>
+        <textarea id="mode-redact-terms" rows="2" placeholder="git.example.internal&#10;internal-erp"></textarea>
+        <div class="row" style="justify-content:space-between">
+          <span class="muted" id="mode-db-meta"></span>
+          <button type="button" id="btn-save-mode" class="btn primary">保存模式并立即生效</button>
+        </div>
       </div>
 
       <div class="card form-grid" id="discover-card">

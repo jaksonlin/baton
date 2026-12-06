@@ -139,6 +139,9 @@ func cloneClientConfig(c config.ClientConfig) config.ClientConfig {
 	if len(c.CursorProjectsDirs) > 0 {
 		out.CursorProjectsDirs = append([]string(nil), c.CursorProjectsDirs...)
 	}
+	if len(c.RedactTerms) > 0 {
+		out.RedactTerms = append([]string(nil), c.RedactTerms...)
+	}
 	if len(c.Sources) > 0 {
 		out.Sources = make(map[string]config.SourceConfig, len(c.Sources))
 		for k, sc := range c.Sources {

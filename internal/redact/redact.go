@@ -2,6 +2,7 @@ package redact
 
 import (
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -62,4 +63,35 @@ func TruncateRunes(s string, max int) string {
 		return string(r[:max])
 	}
 	return string(r[:max-1]) + "…"
+}
+
+// TextWithTerms applies standard secret scrubbing plus case-insensitive custom redaction terms
+// (longest terms matched first so sub-domain/sub-path suffixes never survive partially).
+func TextWithTerms(s string, extraTerms []string) string {
+	s = Text(s)
+	if s == "" || len(extraTerms) == 0 {
+		return s
+	}
+	terms := make([]string, 0, len(extraTerms))
+	seen := make(map[string]struct{}, len(extraTerms))
+	for _, t := range extraTerms {
+		t = strings.TrimSpace(t)
+		if t == "" {
+			continue
+		}
+		lower := strings.ToLower(t)
+		if _, ok := seen[lower]; ok {
+			continue
+		}
+		seen[lower] = struct{}{}
+		terms = append(terms, t)
+	}
+	sort.SliceStable(terms, func(i, j int) bool {
+		return len(terms[i]) > len(terms[j])
+	})
+	for _, term := range terms {
+		re := regexp.MustCompile("(?i)" + regexp.QuoteMeta(term))
+		s = re.ReplaceAllString(s, "[REDACTED]")
+	}
+	return s
 }

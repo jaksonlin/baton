@@ -19,6 +19,7 @@ import (
 	"baton/internal/daemon"
 	"baton/internal/digest"
 	"baton/internal/mcp"
+	"baton/internal/private"
 	"baton/internal/rpc"
 	"baton/internal/store"
 	"baton/internal/syncer"
@@ -153,12 +154,13 @@ func runSync(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		cfg.SyncInterval = *intervalFlag
 	}
 
-	client, err := rpc.NewClient(cfg.ServerURL, cfg.ServerPubKey, cfg.DeviceToken, nil)
+	backend, _, closeBackend, err := private.OpenBackend(cfg, nil)
 	if err != nil {
 		return err
 	}
+	defer closeBackend()
 	logger := log.New(stderr, "", log.LstdFlags)
-	s := syncer.NewSyncer(cfg, client, logger)
+	s := syncer.NewSyncer(cfg, backend, logger)
 
 	if *once {
 		stats, err := s.SyncOnce(ctx, true)
@@ -188,11 +190,12 @@ func runMCP(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	if cfg.AutoWakeEnabled() {
 		go daemon.EnsureRunning(cfg, *cfgPath)
 	}
-	client, err := rpc.NewClient(cfg.ServerURL, cfg.ServerPubKey, cfg.DeviceToken, nil)
+	backend, _, closeBackend, err := private.OpenBackend(cfg, nil)
 	if err != nil {
 		return err
 	}
-	return mcp.NewServer(client, version).Serve(ctx, stdin, stdout)
+	defer closeBackend()
+	return mcp.NewServer(backend, version).Serve(ctx, stdin, stdout)
 }
 
 func runDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -221,9 +224,13 @@ func runDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		return nil
 	}
 
-	var client *rpc.Client
+	var (
+		backend      rpc.Backend
+		localSt      *store.Store
+		closeBackend func()
+	)
 	if configured {
-		client, err = rpc.NewClient(cfg.ServerURL, cfg.ServerPubKey, cfg.DeviceToken, nil)
+		backend, localSt, closeBackend, err = private.OpenBackend(cfg, nil)
 		if err != nil {
 			return err
 		}
@@ -235,7 +242,11 @@ func runDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		logWriter = io.MultiWriter(stderr, logFile)
 	}
 	logger := log.New(logWriter, "", log.LstdFlags)
-	d := daemon.New(cfg, client, version, logger)
+	d := daemon.New(cfg, backend, version, logger)
+	if closeBackend != nil {
+		d.SetLocalBackend(localSt, closeBackend)
+	}
+	defer d.Close()
 	d.SetConfigPath(*cfgPath)
 	if logPath != "" {
 		d.SetLogPath(logPath)
@@ -276,10 +287,11 @@ func runUI(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return nil
 	}
 
-	client, err := rpc.NewClient(cfg.ServerURL, cfg.ServerPubKey, cfg.DeviceToken, nil)
+	backend, _, closeBackend, err := private.OpenBackend(cfg, nil)
 	if err != nil {
 		return err
 	}
+	defer closeBackend()
 	ln, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
 		return err
@@ -291,7 +303,7 @@ func runUI(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 
 	srv := &http.Server{
-		Handler:           web.NewHandler(client, cfg, nil),
+		Handler:           web.NewHandler(backend, cfg, nil),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {

@@ -24,16 +24,16 @@ type SyncStats struct {
 	ActiveSources []string
 }
 
-// Syncer incrementally captures local AI transcripts, redacts secrets, pushes encrypted RPCs, and refreshes briefing.md.
+// Syncer incrementally captures local AI transcripts, redacts secrets, pushes to Backend, and refreshes briefing.md.
 type Syncer struct {
 	cfgMu  sync.RWMutex
 	cfg    config.ClientConfig
-	client *rpc.Client
+	client rpc.Backend
 	logger *log.Logger
 }
 
-// NewSyncer creates a local background syncer with explicit config and encrypted RPC client.
-func NewSyncer(cfg config.ClientConfig, client *rpc.Client, logger *log.Logger) *Syncer {
+// NewSyncer creates a local background syncer with explicit config and RPC backend.
+func NewSyncer(cfg config.ClientConfig, client rpc.Backend, logger *log.Logger) *Syncer {
 	if logger == nil {
 		logger = log.Default()
 	}
@@ -124,11 +124,11 @@ func (s *Syncer) SyncOnce(ctx context.Context, allowTrailingFinal bool) (SyncSta
 				SourceIDE:     t.SourceIDE,
 				SessionID:     t.SessionID,
 				TurnSeq:       t.TurnSeq,
-				Workspace:     redact.Text(t.Workspace),
+				Workspace:     redact.TextWithTerms(t.Workspace, cfg.RedactTerms),
 				GitBranch:     t.GitBranch,
 				ChangedFiles:  t.ChangedFiles,
-				UserText:      redact.TruncateRunes(redact.Text(t.UserText), 4000),
-				AssistantText: redact.TruncateRunes(redact.Text(t.AssistantText), 4000),
+				UserText:      redact.TruncateRunes(redact.TextWithTerms(t.UserText, cfg.RedactTerms), 4000),
+				AssistantText: redact.TruncateRunes(redact.TextWithTerms(t.AssistantText, cfg.RedactTerms), 4000),
 				CreatedAt:     t.CreatedAt,
 			})
 		}
