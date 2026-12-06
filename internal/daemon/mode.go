@@ -93,6 +93,12 @@ func (d *Daemon) UpdateMode(_ context.Context, req web.ModeUpdateRequest) (web.M
 		s.RemoteReadEnabled = nextCfg.RemoteReadAllowed()
 		s.HasRemoteServer = nextCfg.HasRemoteServer()
 		s.LastError = ""
+		if !nextCfg.HasRemoteServer() || (nextCfg.IsReadOnlyPrivate() && !nextCfg.RemoteReadAllowed()) {
+			s.UpdateAvailable = false
+			s.LatestVersion = ""
+			s.UpdateNotes = ""
+			s.UpdateError = ""
+		}
 	})
 	d.rebuildHandler()
 	_ = d.DiscoverSources()

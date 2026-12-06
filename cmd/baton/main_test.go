@@ -221,3 +221,32 @@ func TestExportAndImportCLIInPrivateMode(t *testing.T) {
 		t.Fatalf("unexpected exported file content:\n%s", string(b))
 	}
 }
+
+func TestReleaseManifestCLIAndHelp(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	var out, errBuf bytes.Buffer
+	if code := run(ctx, []string{"help"}, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("baton help failed: %d %s", code, errBuf.String())
+	}
+	for _, cmd := range []string{"update", "release"} {
+		if !strings.Contains(out.String(), cmd) {
+			t.Fatalf("help missing %q:\n%s", cmd, out.String())
+		}
+	}
+
+	relDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(relDir, "baton-linux-amd64"), []byte("linux-elf-mock"), 0o755)
+	_ = os.WriteFile(filepath.Join(relDir, "baton-windows-amd64.exe"), []byte("win-pe-mock"), 0o644)
+
+	out.Reset()
+	errBuf.Reset()
+	code := run(ctx, []string{"release", "manifest", "--dir", relDir, "--version", "20261206-v3", "--notes", "Auto update"}, nil, &out, &errBuf)
+	if code != 0 || !strings.Contains(out.String(), "targets=2") {
+		t.Fatalf("baton release manifest failed (code=%d): out=%s err=%s", code, out.String(), errBuf.String())
+	}
+	if _, err := os.Stat(filepath.Join(relDir, "manifest.json")); err != nil {
+		t.Fatalf("manifest.json missing: %v", err)
+	}
+}

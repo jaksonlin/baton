@@ -25,6 +25,8 @@ type Backend interface {
 	CreateDevice(ctx context.Context, req DeviceCreateRequest) (DeviceCreateResponse, error)
 	RevokeDevice(ctx context.Context, id string) (DeviceRevokeResponse, error)
 	CreatePairing(ctx context.Context, req PairCreateRequest) (PairCreateResponse, error)
+	CheckUpdate(ctx context.Context) (UpdateCheckResponse, error)
+	FetchUpdateChunk(ctx context.Context, req UpdateChunkRequest) (UpdateChunkResponse, error)
 }
 
 // IsReadOnlyOp implements a strict allowlist of RPC operations that never mutate remote state.
@@ -35,7 +37,9 @@ func IsReadOnlyOp(op string) bool {
 		OpTaskResume,
 		OpRecallQuery,
 		OpOverviewGet,
-		OpMemoryList:
+		OpMemoryList,
+		OpUpdateCheck,
+		OpUpdateChunk:
 		return true
 	default:
 		return false

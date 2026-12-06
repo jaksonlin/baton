@@ -21,6 +21,7 @@ import (
 	"baton/internal/rpc"
 	"baton/internal/store"
 	"baton/internal/syncer"
+	"baton/internal/updater"
 	"baton/internal/web"
 )
 
@@ -31,6 +32,9 @@ type Daemon struct {
 	cfgPath      string
 	logPath      string
 	version      string
+	binaryName   string
+	selfExePath  string
+	selfSHA256   string
 	httpClient   *http.Client
 	client       rpc.Backend
 	localStore   *store.Store
@@ -39,6 +43,11 @@ type Daemon struct {
 	mcpSrv       *mcp.Server
 	logger       *log.Logger
 	onStatus     func(web.SyncStatus)
+
+	updateMu      sync.Mutex
+	notifiedVer   string
+	onUpdateAvail func(web.UpdateCheckResult)
+	onRestartReq  func()
 
 	handlerMu     sync.RWMutex
 	activeHandler http.Handler
@@ -123,16 +132,20 @@ func New(cfg config.ClientConfig, client rpc.Backend, version string, logger *lo
 		syn = syncer.NewSyncer(cfg, client, logger)
 		mcpSrv = mcp.NewServer(client, version)
 	}
+	exePath, _ := updater.CurrentExePath()
 	d := &Daemon{
-		cfg:      cfg,
-		version:  version,
-		client:   client,
-		syncer:   syn,
-		mcpSrv:   mcpSrv,
-		logger:   logger,
-		pairedCh: make(chan struct{}),
+		cfg:         cfg,
+		version:     version,
+		binaryName:  "baton",
+		selfExePath: exePath,
+		client:      client,
+		syncer:      syn,
+		mcpSrv:      mcpSrv,
+		logger:      logger,
+		pairedCh:    make(chan struct{}),
 		status: web.SyncStatus{
 			Status:            initialStatus,
+			Version:           version,
 			Mode:              cfg.EffectiveMode(),
 			RemoteReadEnabled: cfg.RemoteReadAllowed(),
 			HasRemoteServer:   cfg.HasRemoteServer(),
@@ -319,10 +332,14 @@ func (d *Daemon) ServeListener(ctx context.Context, ln net.Listener) error {
 	}()
 
 	var wg sync.WaitGroup
-	wg.Add(1)
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		d.syncLoop(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		d.updateLoop(ctx)
 	}()
 
 	var serveErr error

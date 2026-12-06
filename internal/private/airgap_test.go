@@ -244,6 +244,12 @@ func TestReadOnlyPrivateModeNeverSendsWritesOverWire(t *testing.T) {
 		t.Fatalf("unexpected exported markdown:\n%s", expOut.Markdown)
 	}
 
+	// Read-only update check over RPC stays read-only (spyHandler asserts IsReadOnlyOp + zero canary).
+	updRes := postOK(t, "http://"+addr+"/api/update/check", `{}`)
+	if !strings.Contains(string(updRes), `"available":false`) {
+		t.Fatalf("expected clean no-release update response, got: %s", string(updRes))
+	}
+
 	cancel()
 	if err := <-errCh; err != nil {
 		t.Fatalf("daemon exited with error: %v", err)
@@ -322,6 +328,12 @@ func TestOfflinePrivateModeZeroNetworkTrafficAndHotSwitch(t *testing.T) {
 	imp2 := postOK(t, "http://"+addr+"/api/import/markdown", `{"markdown":"- **[decision | global]** Imported from NotebookLM InternalOnlyTerm\n"}`)
 	if !strings.Contains(string(imp2), `"skipped":1`) {
 		t.Fatalf("expected idempotent skip=1 on duplicate import, got: %s", string(imp2))
+	}
+
+	// Offline private mode must also check updates with 0 outbound HTTP calls to trapSrv.
+	updRes := postOK(t, "http://"+addr+"/api/update/check", `{}`)
+	if !strings.Contains(string(updRes), `"available":false`) {
+		t.Fatalf("expected offline update check available=false, got: %s", string(updRes))
 	}
 
 	reloaded, err := config.LoadClientConfig(cfgPath)

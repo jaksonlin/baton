@@ -15,6 +15,7 @@
       <span class="badge clickable" id="mode-badge" title="点击配置运行模式与隐私防外发" hidden></span>
       <span class="badge muted" id="wsl-badge" hidden></span>
       <span class="badge muted clickable" id="sources-badge" title="点击查看与配置本机探测工具" hidden></span>
+      <span class="badge active clickable" id="update-badge" title="点击查看或应用新版本" hidden></span>
     </div>
     <nav class="tabs" id="nav-tabs">
       <button data-page="setup" id="nav-setup-tab" hidden>首次配对</button>
@@ -185,6 +186,22 @@
           <span class="muted" id="mode-db-meta"></span>
           <button type="button" id="btn-save-mode" class="btn primary">保存模式并立即生效</button>
         </div>
+      </div>
+
+      <div class="card form-grid" id="update-card">
+        <div class="row" style="justify-content:space-between">
+          <div>
+            <strong>客户端版本与在线更新</strong>
+            <div class="muted" id="upd-current-ver">当前版本：检查中...</div>
+          </div>
+          <div class="row">
+            <button type="button" id="btn-update-check" class="btn">检查更新</button>
+            <button type="button" id="btn-update-apply" class="btn primary" hidden>一键更新并重启</button>
+          </div>
+        </div>
+        <div class="muted" id="upd-status-text">通过加密 RPC 从 Baton 服务器检查并拉取校验安装包。</div>
+        <pre id="upd-notes" hidden style="max-height:140px;overflow:auto"></pre>
+        <div class="muted" id="upd-progress" hidden></div>
       </div>
 
       <div class="card form-grid" id="discover-card">

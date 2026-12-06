@@ -61,6 +61,10 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		err = runImport(ctx, args[1:], stdin, stdout, stderr)
 	case "ui":
 		err = runUI(ctx, args[1:], stdout, stderr)
+	case "update":
+		err = runUpdate(ctx, args[1:], stdout, stderr)
+	case "release":
+		err = runRelease(args[1:], stdout, stderr)
 	case "backup":
 		fmt.Fprintln(stderr, "baton backup: not yet implemented (planned for M3 — see DESIGN.md)")
 		return 2
@@ -93,6 +97,8 @@ Commands:
   ui        Open or start local 127.0.0.1 console over encrypted RPC
   export    Export sanitized memories to NotebookLM-ready Markdown
   import    Import curated Markdown bullets into active Baton backend
+  update    Check and apply encrypted self-update from Baton server
+  release   Generate release manifest for baton serve distribution
   token     Manage per-device access tokens (create | list | revoke)
   backup    Create an online SQLite backup (M3)
   version   Print version`)

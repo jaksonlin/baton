@@ -33,6 +33,8 @@ func TestEveryRPCOpIsClassifiedInReadOnlyAllowlist(t *testing.T) {
 		OpRecallQuery: true,
 		OpOverviewGet: true,
 		OpMemoryList:  true,
+		OpUpdateCheck: true,
+		OpUpdateChunk: true,
 	}
 	knownWriteOrPreAuth := map[string]bool{
 		OpSyncTurns:      true,

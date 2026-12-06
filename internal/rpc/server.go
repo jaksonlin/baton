@@ -23,12 +23,13 @@ type DigestNotifier interface {
 
 // Server exposes /health, public key discovery, and the encrypted POST /api/v1/rpc endpoint.
 type Server struct {
-	store      *store.Store
-	serverPriv *ecdh.PrivateKey
-	replay     *crypto.ReplayCache
-	pairing    *PairingManager
-	digest     DigestNotifier
-	now        func() time.Time
+	store       *store.Store
+	serverPriv  *ecdh.PrivateKey
+	replay      *crypto.ReplayCache
+	pairing     *PairingManager
+	digest      DigestNotifier
+	releasesDir string
+	now         func() time.Time
 }
 
 // NewServer creates an encrypted RPC HTTP handler bound to store and serverPriv.
@@ -150,6 +151,12 @@ func (s *Server) dispatch(ctx context.Context, req crypto.RequestPayload) crypto
 	case OpDeviceRevoke:
 		_ = s.store.TouchDevice(ctx, dev.ID, "", s.now())
 		data, opErr = s.opDeviceRevoke(ctx, req.Body)
+	case OpUpdateCheck:
+		_ = s.store.TouchDevice(ctx, dev.ID, "", s.now())
+		data, opErr = s.opUpdateCheck()
+	case OpUpdateChunk:
+		_ = s.store.TouchDevice(ctx, dev.ID, "", s.now())
+		data, opErr = s.opUpdateChunk(req.Body)
 	default:
 		return crypto.ResponsePayload{OK: false, Error: fmt.Sprintf("unknown op %q", req.Op)}
 	}

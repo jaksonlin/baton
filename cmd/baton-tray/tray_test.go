@@ -33,6 +33,12 @@ func TestTrayDiscoveryFormatting(t *testing.T) {
 	if tip := formatTrayTooltip(web.SyncStatus{Mode: "readonly-private", TotalPushed: 2, LastSyncAt: "2026-12-06T00:00:00Z"}); !strings.Contains(tip, "[私有防外发]") {
 		t.Fatalf("unexpected readonly tooltip: %s", tip)
 	}
+	if line := formatTrayUpdateLine(web.SyncStatus{UpdateAvailable: true, LatestVersion: "20261206-v2"}); !strings.Contains(line, "20261206-v2") {
+		t.Fatalf("unexpected update menu line: %s", line)
+	}
+	if tip := formatTrayTooltip(web.SyncStatus{UpdateAvailable: true, LatestVersion: "20261206-v2", LastSyncAt: "2026-12-06T00:00:00Z"}); !strings.Contains(tip, "有新版本") {
+		t.Fatalf("expected update hint in tooltip: %s", tip)
+	}
 	if line := formatTraySourcesLine(web.SyncStatus{Status: "unconfigured"}); !strings.Contains(line, "配对") {
 		t.Fatalf("unexpected unconfigured sources line: %s", line)
 	}

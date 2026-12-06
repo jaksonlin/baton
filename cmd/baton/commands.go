@@ -10,8 +10,11 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"baton/internal/config"
@@ -23,6 +26,7 @@ import (
 	"baton/internal/rpc"
 	"baton/internal/store"
 	"baton/internal/syncer"
+	"baton/internal/updater"
 	"baton/internal/web"
 )
 
@@ -39,8 +43,13 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	debounceStr := fs.String("digest-debounce", envOr("BATON_DIGEST_DEBOUNCE", "60s"), "Idle debounce duration per session")
 	pairCodeFlag := fs.String("pair-code", envOr("BATON_PAIR_CODE", ""), "Optional initial one-time pairing code (min 6 chars)")
 	pairTTLStr := fs.String("pair-ttl", envOr("BATON_PAIR_TTL", "10m"), "TTL for auto-issued pairing code")
+	releasesDirFlag := fs.String("releases-dir", envOr("BATON_RELEASES_DIR", ""), "Directory with manifest.json for client auto-updates (default: <db-dir>/releases)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	releasesDir := strings.TrimSpace(*releasesDirFlag)
+	if releasesDir == "" {
+		releasesDir = filepath.Join(filepath.Dir(*dbPath), "releases")
 	}
 
 	debounce, err := time.ParseDuration(*debounceStr)
@@ -74,6 +83,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	defer worker.Stop()
 
 	rpcSrv := rpc.NewServer(st, priv, nil, worker)
+	rpcSrv.SetReleasesDir(releasesDir)
 	ln, err := net.Listen("tcp", *listenAddr)
 	if err != nil {
 		return err
@@ -115,7 +125,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 			}
 		}
 	}
-	fmt.Fprintf(stdout, "db=%s digest_llm=%s\n", *dbPath, llmState)
+	fmt.Fprintf(stdout, "db=%s digest_llm=%s releases_dir=%s\n", *dbPath, llmState, releasesDir)
 
 	httpSrv := &http.Server{
 		Handler:           rpcSrv.Handler(),
@@ -224,6 +234,9 @@ func runDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		return nil
 	}
 
+	exePath, _ := updater.CurrentExePath()
+	updater.CleanupOldBinary(exePath)
+
 	var (
 		backend      rpc.Backend
 		localSt      *store.Store
@@ -238,25 +251,42 @@ func runDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	var logWriter io.Writer = stderr
 	logFile, logPath, logErr := daemon.OpenLogFile(config.DefaultLogPath())
 	if logErr == nil {
-		defer logFile.Close()
 		logWriter = io.MultiWriter(stderr, logFile)
 	}
 	logger := log.New(logWriter, "", log.LstdFlags)
 	d := daemon.New(cfg, backend, version, logger)
+	d.SetBinaryName("baton")
 	if closeBackend != nil {
 		d.SetLocalBackend(localSt, closeBackend)
 	}
-	defer d.Close()
 	d.SetConfigPath(*cfgPath)
 	if logPath != "" {
 		d.SetLogPath(logPath)
 	}
+
+	daemonCtx, cancelDaemon := context.WithCancel(ctx)
+	defer cancelDaemon()
+	var wantRestart atomic.Bool
+	d.SetOnRestartRequired(func() {
+		wantRestart.Store(true)
+		cancelDaemon()
+	})
+
 	if configured {
 		fmt.Fprintf(stdout, "baton daemon listening on http://%s (UI + /mcp + /health + sync)\n", cfg.ListenAddr)
 	} else {
 		fmt.Fprintf(stdout, "baton daemon waiting for initial pairing on http://%s/#setup\n", cfg.ListenAddr)
 	}
-	return d.Run(ctx)
+	runErr := d.Run(daemonCtx)
+	d.Close()
+	if logFile != nil {
+		_ = logFile.Close()
+	}
+	if wantRestart.Load() && exePath != "" {
+		_ = exec.Command(exePath, os.Args[1:]...).Start()
+		return nil
+	}
+	return runErr
 }
 
 func runUI(ctx context.Context, args []string, stdout, stderr io.Writer) error {

@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"baton/internal/config"
@@ -17,32 +18,38 @@ import (
 )
 
 const (
-	wmApp            = 0x8000
-	wmTrayCallback   = wmApp + 1
-	wmUpdateTooltip  = wmApp + 2
-	wmQuit           = 0x0012
-	wmCommand        = 0x0111
-	wmLButtonDblClk  = 0x0203
-	wmRButtonUp      = 0x0205
-	nifMessage       = 0x00000001
-	nifIcon          = 0x00000002
-	nifTip           = 0x00000004
-	nimAdd           = 0x00000000
-	nimModify        = 0x00000001
-	nimDelete        = 0x00000002
-	mfString         = 0x00000000
-	mfSeparator      = 0x00000800
-	mfGrayed         = 0x00000001
-	tpmRightAlign    = 0x0008
-	tpmBottomAlign   = 0x0020
-	tpmLeftButton    = 0x0000
-	idiApplication   = 32512
-	cmdOpenUI        = 1001
-	cmdSyncNow       = 1002
-	cmdExit          = 1003
-	cmdDetectTools   = 1004
-	cmdOpenLogs      = 1005
-	cmdOpenSettings  = 1006
+	wmApp               = 0x8000
+	wmTrayCallback      = wmApp + 1
+	wmUpdateTooltip     = wmApp + 2
+	wmShowBalloon       = wmApp + 3
+	wmQuit              = 0x0012
+	wmCommand           = 0x0111
+	wmLButtonDblClk     = 0x0203
+	wmRButtonUp         = 0x0205
+	ninBalloonUserClick = 0x0405
+	nifMessage          = 0x00000001
+	nifIcon             = 0x00000002
+	nifTip              = 0x00000004
+	nifInfo             = 0x00000010
+	niifInfo            = 0x00000001
+	nimAdd              = 0x00000000
+	nimModify           = 0x00000001
+	nimDelete           = 0x00000002
+	mfString            = 0x00000000
+	mfSeparator         = 0x00000800
+	mfGrayed            = 0x00000001
+	tpmRightAlign       = 0x0008
+	tpmBottomAlign      = 0x0020
+	tpmLeftButton       = 0x0000
+	idiApplication      = 32512
+	cmdOpenUI           = 1001
+	cmdSyncNow          = 1002
+	cmdExit             = 1003
+	cmdDetectTools      = 1004
+	cmdOpenLogs         = 1005
+	cmdOpenSettings     = 1006
+	cmdUpdateNow        = 1007
+	cmdCheckUpdate      = 1008
 )
 
 var (
@@ -129,9 +136,12 @@ type winTray struct {
 	hIcon     windows.Handle
 	taskbarWM uint32
 
-	mu         sync.Mutex
-	tipText    string
-	detectOpen atomic.Bool
+	mu           sync.Mutex
+	tipText      string
+	balloonTitle string
+	balloonBody  string
+	detectOpen   atomic.Bool
+	updateOpen   atomic.Bool
 }
 
 var activeTray *winTray
@@ -211,6 +221,13 @@ func runTray(ctx context.Context, cancel context.CancelFunc, d *daemon.Daemon, c
 		tray.mu.Unlock()
 		_, _, _ = procPostMessageW.Call(uintptr(tray.hwnd), wmUpdateTooltip, 0, 0)
 	})
+	d.SetOnUpdateAvailable(func(res web.UpdateCheckResult) {
+		tray.mu.Lock()
+		tray.balloonTitle = fmt.Sprintf("Baton 发现新版本 %s", res.LatestVersion)
+		tray.balloonBody = "点击此通知或右键托盘菜单，即可加密下载并一键升级。"
+		tray.mu.Unlock()
+		_, _, _ = procPostMessageW.Call(uintptr(tray.hwnd), wmShowBalloon, 0, 0)
+	})
 
 	go func() {
 		select {
@@ -236,7 +253,7 @@ func runTray(ctx context.Context, cancel context.CancelFunc, d *daemon.Daemon, c
 	select {
 	case dErr := <-daemonErrCh:
 		return dErr
-	default:
+	case <-time.After(4 * time.Second):
 		return nil
 	}
 }
@@ -259,11 +276,20 @@ func trayWndProc(hwnd windows.Handle, msg uint32, wParam, lParam uintptr) uintpt
 			if t != nil {
 				t.showMenu()
 			}
+		case ninBalloonUserClick:
+			if t != nil {
+				go t.promptAndApplyUpdate()
+			}
 		}
 		return 0
 	case wmUpdateTooltip:
 		if t != nil {
 			t.notifyIcon(nimModify)
+		}
+		return 0
+	case wmShowBalloon:
+		if t != nil {
+			t.showBalloonFromState()
 		}
 		return 0
 	case wmCommand:
@@ -273,6 +299,10 @@ func trayWndProc(hwnd windows.Handle, msg uint32, wParam, lParam uintptr) uintpt
 				_ = daemon.OpenBrowser(consoleURLForStatus(t.console, t.daemon.Status()))
 			case cmdDetectTools:
 				go t.detectAndShowDialog()
+			case cmdUpdateNow:
+				go t.promptAndApplyUpdate()
+			case cmdCheckUpdate:
+				go t.checkUpdateAndDialog()
 			case cmdOpenLogs:
 				if lp := t.daemon.LogPath(); lp != "" {
 					_ = daemon.OpenBrowser(lp)
@@ -328,6 +358,10 @@ func (t *winTray) showMenu() {
 	appendMenuItem(menuHandle, mfString|mfGrayed, 0, formatTrayStatus(st))
 	appendMenuItem(menuHandle, mfString|mfGrayed, 0, formatTrayModeLine(st))
 	appendMenuItem(menuHandle, mfString|mfGrayed, 0, formatTraySourcesLine(st))
+	if updLine := formatTrayUpdateLine(st); updLine != "" {
+		_, _, _ = procAppendMenuW.Call(menuHandle, mfSeparator, 0, 0)
+		appendMenuItem(menuHandle, mfString, cmdUpdateNow, updLine)
+	}
 	_, _, _ = procAppendMenuW.Call(menuHandle, mfSeparator, 0, 0)
 	openLabel := "打开控制台 (127.0.0.1)"
 	if st.Status == "unconfigured" {
@@ -336,6 +370,7 @@ func (t *winTray) showMenu() {
 	appendMenuItem(menuHandle, mfString, cmdOpenUI, openLabel)
 	appendMenuItem(menuHandle, mfString, cmdOpenSettings, "模式与隐私设置...")
 	appendMenuItem(menuHandle, mfString, cmdDetectTools, "探测本机 AI 工具...")
+	appendMenuItem(menuHandle, mfString, cmdCheckUpdate, "检查客户端更新...")
 	appendMenuItem(menuHandle, mfString, cmdOpenLogs, "查看客户端日志")
 	appendMenuItem(menuHandle, mfString, cmdSyncNow, "立即同步")
 	_, _, _ = procAppendMenuW.Call(menuHandle, mfSeparator, 0, 0)

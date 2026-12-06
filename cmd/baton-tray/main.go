@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"baton/internal/private"
 	"baton/internal/rpc"
 	"baton/internal/store"
+	"baton/internal/updater"
 	"baton/internal/web"
 )
 
@@ -50,6 +53,9 @@ func main() {
 		return
 	}
 
+	origExePath, _ := updater.CurrentExePath()
+	updater.CleanupOldBinary(origExePath)
+
 	var (
 		backend      rpc.Backend
 		localSt      *store.Store
@@ -69,26 +75,40 @@ func main() {
 	logWriter := os.Stderr
 	logFile, logPath, logErr := daemon.OpenLogFile(config.DefaultLogPath())
 	if logErr == nil {
-		defer logFile.Close()
 		logWriter = logFile
 	}
 	logger := log.New(logWriter, "", log.LstdFlags)
 	d := daemon.New(cfg, backend, version, logger)
+	d.SetBinaryName("baton-tray")
 	if backendClose != nil {
 		d.SetLocalBackend(localSt, backendClose)
 	}
-	defer d.Close()
 	d.SetConfigPath(*cfgPath)
 	if logPath != "" {
 		d.SetLogPath(logPath)
 	}
 
+	var wantRestart atomic.Bool
+	d.SetOnRestartRequired(func() {
+		wantRestart.Store(true)
+		stop()
+	})
+
 	if backend == nil {
 		go openSetupWhenReady(ctx, cfg.ListenAddr)
 	}
 
-	if err := runTray(ctx, stop, d, cfg); err != nil {
-		showErrorDialog("Baton 运行错误", err.Error())
+	runErr := runTray(ctx, stop, d, cfg)
+	d.Close()
+	if logFile != nil {
+		_ = logFile.Close()
+	}
+	if wantRestart.Load() && origExePath != "" {
+		_ = exec.Command(origExePath, os.Args[1:]...).Start()
+		return
+	}
+	if runErr != nil {
+		showErrorDialog("Baton 运行错误", runErr.Error())
 		os.Exit(2)
 	}
 }

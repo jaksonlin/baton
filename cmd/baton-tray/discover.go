@@ -43,16 +43,27 @@ func formatTrayModeLine(st web.SyncStatus) string {
 	return "模式: 读写同步"
 }
 
+func formatTrayUpdateLine(st web.SyncStatus) string {
+	if !st.UpdateAvailable || strings.TrimSpace(st.LatestVersion) == "" {
+		return ""
+	}
+	return fmt.Sprintf("⬆ 发现新版本 %s (点击更新...)", st.LatestVersion)
+}
+
 func formatTrayTooltip(st web.SyncStatus) string {
 	base := formatTrayStatus(st)
 	prefix := "Baton — "
 	if st.Mode == "readonly-private" {
 		prefix = "Baton [私有防外发] — "
 	}
-	if len(st.ActiveSources) > 0 {
-		return fmt.Sprintf("%s%s · %d个工具", prefix, base, len(st.ActiveSources))
+	suffix := ""
+	if st.UpdateAvailable && strings.TrimSpace(st.LatestVersion) != "" {
+		suffix = " (有新版本)"
 	}
-	return prefix + base
+	if len(st.ActiveSources) > 0 {
+		return fmt.Sprintf("%s%s · %d个工具%s", prefix, base, len(st.ActiveSources), suffix)
+	}
+	return prefix + base + suffix
 }
 
 func formatDiscoveryDialog(rep collector.DiscoveryReport) string {

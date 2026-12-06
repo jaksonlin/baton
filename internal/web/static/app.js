@@ -107,6 +107,19 @@ async function refreshStatus() {
         srcs.hidden = true;
       }
     }
+    const updBadge = document.getElementById("update-badge");
+    if (updBadge) {
+      if (st.updating) {
+        updBadge.hidden = false;
+        updBadge.textContent = `更新中 ${st.update_progress || 0}%`;
+      } else if (st.update_available && st.latest_version) {
+        updBadge.hidden = false;
+        updBadge.textContent = `新版本 ${st.latest_version}`;
+      } else {
+        updBadge.hidden = true;
+      }
+    }
+    renderUpdateCard(st);
     return st;
   } catch (_) {
     return null;
@@ -465,6 +478,108 @@ document.getElementById("btn-save-sources")?.addEventListener("click", async () 
 
 document.getElementById("sources-badge")?.addEventListener("click", () => switchPage("devices"));
 document.getElementById("mode-badge")?.addEventListener("click", () => switchPage("devices"));
+document.getElementById("update-badge")?.addEventListener("click", () => {
+  switchPage("devices");
+  document.getElementById("update-card")?.scrollIntoView({ behavior: "smooth", block: "center" });
+});
+
+function renderUpdateCard(st) {
+  const curEl = document.getElementById("upd-current-ver");
+  const txtEl = document.getElementById("upd-status-text");
+  const notesEl = document.getElementById("upd-notes");
+  const progEl = document.getElementById("upd-progress");
+  const applyBtn = document.getElementById("btn-update-apply");
+  if (!curEl || !txtEl) return;
+
+  curEl.textContent = `当前版本：${st.version || "dev"}`;
+  if (st.updating) {
+    txtEl.textContent = `正在从服务器加密下载并校验安装包 (${st.update_progress || 0}%)...`;
+    if (progEl) {
+      progEl.hidden = false;
+      progEl.textContent = `下载与替换进度：${st.update_progress || 0}%`;
+    }
+    if (applyBtn) {
+      applyBtn.hidden = false;
+      applyBtn.disabled = true;
+    }
+    return;
+  }
+  if (progEl) progEl.hidden = true;
+
+  if (st.update_available && st.latest_version) {
+    txtEl.textContent = `发现服务端新版本：${st.latest_version}`;
+    if (notesEl) {
+      notesEl.hidden = !st.update_notes;
+      notesEl.textContent = st.update_notes || "";
+    }
+    if (applyBtn) {
+      applyBtn.hidden = false;
+      applyBtn.disabled = false;
+    }
+  } else {
+    if (st.mode === "readonly-private" && !st.remote_read_enabled) {
+      txtEl.textContent = "离线私有模式：已禁用联网检查更新（可在下方开启云端只读后启用）。";
+    } else if (!st.has_remote_server) {
+      txtEl.textContent = "尚未绑定服务器，绑定后可加密拉取客户端更新。";
+    } else if (st.update_error) {
+      txtEl.textContent = `检查更新失败：${st.update_error}`;
+    } else {
+      txtEl.textContent = "当前已是最新版（或服务端暂未发布更新包）。";
+    }
+    if (notesEl) notesEl.hidden = true;
+    if (applyBtn) applyBtn.hidden = true;
+  }
+}
+
+document.getElementById("btn-update-check")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btn-update-check");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api("/api/update/check", { method: "POST", body: "{}" });
+    await refreshStatus();
+    if (res.available) {
+      toast(`发现新版本 ${res.latest_version}`);
+    } else {
+      toast("当前已是最新版本");
+    }
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+document.getElementById("btn-update-apply")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btn-update-apply");
+  if (!confirm("确认从服务器加密下载新版本并立即重启 Baton 客户端？")) return;
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api("/api/update/apply", { method: "POST", body: "{}" });
+    toast(`已安装 ${res.version}，${res.restarting ? "客户端正在重启..." : "请手动重启客户端生效"}`);
+    if (res.restarting) {
+      setTimeout(async () => {
+        for (let i = 0; i < 20; i++) {
+          await new Promise((r) => setTimeout(r, 700));
+          try {
+            const h = await fetch("/health");
+            if (h.ok) {
+              window.location.reload();
+              return;
+            }
+          } catch (_) {}
+        }
+        await refreshStatus();
+      }, 900);
+    } else {
+      await refreshStatus();
+    }
+  } catch (e) {
+    toast(e.message);
+    await refreshStatus();
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
 
 async function loadModeState() {
   try {
@@ -706,7 +821,7 @@ document.getElementById("btn-create-invite")?.addEventListener("click", async ()
   const st = await refreshStatus();
   if (st && st.status === "unconfigured") {
     switchPage("setup");
-  } else if (window.location.hash === "#devices" || window.location.hash === "#settings") {
+  } else if (window.location.hash === "#devices" || window.location.hash === "#settings" || window.location.hash === "#update") {
     switchPage("devices");
   } else if (window.location.hash === "#setup") {
     switchPage("setup");

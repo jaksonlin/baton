@@ -412,6 +412,20 @@ func (b *Backend) ListMemories(ctx context.Context, req rpc.MemoryListRequest) (
 	return rpc.MemoryListResponse{Memories: mems}, nil
 }
 
+func (b *Backend) CheckUpdate(ctx context.Context) (rpc.UpdateCheckResponse, error) {
+	if b.remote == nil {
+		return rpc.UpdateCheckResponse{}, nil
+	}
+	return b.remote.CheckUpdate(ctx)
+}
+
+func (b *Backend) FetchUpdateChunk(ctx context.Context, req rpc.UpdateChunkRequest) (rpc.UpdateChunkResponse, error) {
+	if b.remote == nil {
+		return rpc.UpdateChunkResponse{}, fmt.Errorf("离线私有模式已禁用远端读取，无法下载更新")
+	}
+	return b.remote.FetchUpdateChunk(ctx, req)
+}
+
 func mergeRecallHits(localHits, remoteHits []store.RecallHit, limit int) []store.RecallHit {
 	seen := make(map[string]struct{}, len(localHits))
 	out := make([]store.RecallHit, 0, len(localHits)+len(remoteHits))

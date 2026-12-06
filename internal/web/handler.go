@@ -22,9 +22,16 @@ var staticFS embed.FS
 // SyncStatus reports live local daemon & sync state to the Web UI and /health.
 type SyncStatus struct {
 	Status            string   `json:"status"`
+	Version           string   `json:"version,omitempty"`
 	Mode              string   `json:"mode,omitempty"`
 	RemoteReadEnabled bool     `json:"remote_read_enabled"`
 	HasRemoteServer   bool     `json:"has_remote_server"`
+	UpdateAvailable   bool     `json:"update_available,omitempty"`
+	LatestVersion     string   `json:"latest_version,omitempty"`
+	UpdateNotes       string   `json:"update_notes,omitempty"`
+	Updating          bool     `json:"updating,omitempty"`
+	UpdateProgress    int      `json:"update_progress,omitempty"`
+	UpdateError       string   `json:"update_error,omitempty"`
 	PID               int      `json:"pid"`
 	Syncing           bool     `json:"syncing"`
 	LastSyncAt        string   `json:"last_sync_at,omitempty"`
@@ -233,6 +240,7 @@ func NewHandler(client rpc.Backend, cfg config.ClientConfig, ctrl SyncController
 	mountPairRoutes(mux, ctrl)
 	mountLogRoute(mux, ctrl)
 	mountModeRoutes(mux, cfg, ctrl)
+	mountUpdateRoutes(mux, ctrl)
 
 	return localGuard(mux)
 }
