@@ -184,3 +184,78 @@ func TestWorkerDegradesGracefullyWithoutKeyOrOnError(t *testing.T) {
 		t.Fatalf("raw turn should remain FTS5 searchable on digest failure, got %+v", hits)
 	}
 }
+
+func TestWorkerAlignsCanonicalProjectAndScopes(t *testing.T) {
+	t.Parallel()
+	st := openTestStore(t)
+	ctx := context.Background()
+
+	_, _, err := st.InsertRawTurns(ctx, []domain.RawTurn{
+		{
+			DeviceID:      "linux-ssh",
+			SourceIDE:     "kimi",
+			SessionID:     "s-align",
+			TurnSeq:       1,
+			Workspace:     "/home/alan/workspace/baton/cmd/baton",
+			UserText:      "Fix digest grouping",
+			AssistantText: "Normalized paths and scopes",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var gotUserPrompt string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		for _, m := range req.Messages {
+			if m.Role == "user" {
+				gotUserPrompt = m.Content
+			}
+		}
+		patchJSON := `{
+			"upsert_tasks": [{
+				"title": "Baton Project Rollup",
+				"project": "d-baton",
+				"status": "active",
+				"current_state": "Added project rollups"
+			}],
+			"add_checkpoints": [],
+			"upsert_memories": [{
+				"kind": "decision",
+				"scope": "project:baton-ui",
+				"content": "Align fragmented scopes onto canonical project"
+			}]
+		}`
+		resp, _ := json.Marshal(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]string{"content": patchJSON}},
+			},
+		})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(resp)
+	}))
+	defer srv.Close()
+
+	w := NewWorker(st, Config{BaseURL: srv.URL, APIKey: "k", Debounce: time.Second})
+	if err := w.DigestSession(ctx, "linux-ssh", "s-align"); err != nil {
+		t.Fatalf("DigestSession: %v", err)
+	}
+	if !strings.Contains(gotUserPrompt, `"canonical_project":"baton"`) {
+		t.Fatalf("expected canonical_project=baton in LLM payload, got: %s", gotUserPrompt)
+	}
+	tasks, _ := st.ListTasks(ctx, nil, 10)
+	if len(tasks) != 1 || tasks[0].Project != "baton" {
+		t.Fatalf("expected task project normalized to baton, got %+v", tasks)
+	}
+	mems, _ := st.ListActiveMemories(ctx, "", "", 10)
+	if len(mems) != 1 || mems[0].Scope != "project:baton" || mems[0].SourceTaskID != tasks[0].ID {
+		t.Fatalf("expected memory aligned to project:baton & source task %s, got %+v", tasks[0].ID, mems)
+	}
+}

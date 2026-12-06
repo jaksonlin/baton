@@ -1,6 +1,9 @@
 const state = {
   devices: [],
   tasks: [],
+  projects: [],
+  taskMetrics: {},
+  overviewMode: "project",
   selectedTaskId: "",
   memories: [],
   probedPubKey: "",
@@ -146,11 +149,46 @@ async function loadOverview() {
     const ov = await api("/api/overview");
     state.devices = ov.devices || [];
     state.tasks = ov.tasks || [];
+    state.projects = ov.projects || [];
+    state.taskMetrics = ov.task_metrics || {};
+    renderOverviewStats();
     renderDevicesGrid();
     renderTasksList();
   } catch (e) {
     toast(e.message);
   }
+}
+
+function normProjClient(raw) {
+  let s = String(raw || "").trim().toLowerCase();
+  if (s.startsWith("project:")) s = s.slice(8).trim();
+  if (/^[a-z]-.+/.test(s)) s = s.slice(2);
+  return s || "general";
+}
+
+function taskProjectKey(t) {
+  return state.taskMetrics[t.ID]?.project || normProjClient(t.Project);
+}
+
+function renderOverviewStats() {
+  const strip = document.getElementById("overview-stats");
+  if (!strip) return;
+  const visibleProjects = state.projects.filter((p) => (p.total_tasks || 0) > 0 || (p.total_turns || 0) > 0 || (p.active_memories || 0) > 0);
+  const activeTasks = state.tasks.filter((t) => t.Status === "active" || t.Status === "blocked").length;
+  const activeMems = state.projects.reduce((acc, p) => acc + (p.active_memories || 0), 0);
+  const supMems = state.projects.reduce((acc, p) => acc + (p.superseded_memories || 0), 0);
+  const undig = state.projects.reduce((acc, p) => acc + (p.undigested_turns || 0), 0);
+  if (!visibleProjects.length && !state.tasks.length) {
+    strip.hidden = true;
+    return;
+  }
+  strip.hidden = false;
+  strip.innerHTML = `
+    <span class="badge">工程数: ${visibleProjects.length}</span>
+    <span class="badge active">进行中任务: ${activeTasks} / ${state.tasks.length}</span>
+    <span class="badge ok">生效记忆: ${activeMems}${supMems ? ` · 已替代 ${supMems}` : ""}</span>
+    ${undig ? `<span class="badge warn">待提炼对话: ${undig} 轮</span>` : `<span class="badge">对话已全部提炼</span>`}
+  `;
 }
 
 function renderDevicesGrid() {
@@ -174,27 +212,130 @@ function renderDevicesGrid() {
 }
 
 document.getElementById("task-filter").addEventListener("change", renderTasksList);
+document.getElementById("view-by-project")?.addEventListener("click", () => {
+  state.overviewMode = "project";
+  document.getElementById("view-by-project")?.classList.add("primary");
+  document.getElementById("view-flat")?.classList.remove("primary");
+  renderTasksList();
+});
+document.getElementById("view-flat")?.addEventListener("click", () => {
+  state.overviewMode = "flat";
+  document.getElementById("view-flat")?.classList.add("primary");
+  document.getElementById("view-by-project")?.classList.remove("primary");
+  renderTasksList();
+});
+
+function renderTaskItemHTML(t, nested) {
+  const m = state.taskMetrics[t.ID] || {};
+  const cls = `${nested ? "task-item" : "card clickable"}${t.Status === "archived" ? " archived" : ""}`;
+  const stale = m.stale_days >= 7 && (t.Status === "active" || t.Status === "blocked")
+    ? `<span class="badge warn">停滞 ${m.stale_days} 天</span>`
+    : "";
+  const devs = (m.devices && m.devices.length) ? m.devices.join(", ") : (t.LastDeviceID || "-");
+  const memText = `${m.active_memories || 0}生效${m.superseded_memories ? `/${m.superseded_memories}已替代` : ""}`;
+  return `
+    <div class="${cls}" data-task-id="${esc(t.ID)}">
+      <div class="row" style="justify-content:space-between">
+        <strong>${esc(t.Title)}</strong>
+        <div class="row">
+          ${stale}
+          <span class="badge ${esc(t.Status)}">${esc(t.Status)}</span>
+        </div>
+      </div>
+      <div>${esc(t.CurrentState || t.Goal || "")}</div>
+      <div class="muted">工程: ${esc(m.project || t.Project || "-")} · Checkpoint: ${m.checkpoint_count || 0} · 记忆: ${memText} · 设备: ${esc(devs)} · 更新: ${new Date(t.UpdatedAt).toLocaleString()}</div>
+    </div>
+  `;
+}
 
 function renderTasksList() {
   const filter = document.getElementById("task-filter").value;
   const list = state.tasks.filter((t) => filter === "all" || t.Status === filter);
   const root = document.getElementById("tasks-list");
-  if (!list.length) {
-    root.innerHTML = `<div class="card muted">暂无匹配任务。</div>`;
+
+  if (state.overviewMode === "flat") {
+    if (!list.length) {
+      root.innerHTML = `<div class="card muted">暂无匹配任务。</div>`;
+      return;
+    }
+    root.innerHTML = list.map((t) => renderTaskItemHTML(t, false)).join("");
+    root.querySelectorAll("[data-task-id]").forEach((el) => {
+      el.addEventListener("click", () => openTask(el.dataset.taskId));
+    });
     return;
   }
-  root.innerHTML = list.map((t) => `
-    <div class="card clickable" data-task-id="${esc(t.ID)}">
-      <div class="row" style="justify-content:space-between">
-        <strong>${esc(t.Title)}</strong>
-        <span class="badge ${esc(t.Status)}">${esc(t.Status)}</span>
-      </div>
-      <div>${esc(t.CurrentState || t.Goal || "")}</div>
-      <div class="muted">项目: ${esc(t.Project || "-")} · 设备: ${esc(t.LastDeviceID || "-")} · 更新: ${new Date(t.UpdatedAt).toLocaleString()}</div>
-    </div>
-  `).join("");
+
+  const grouped = new Map();
+  for (const t of list) {
+    const key = taskProjectKey(t);
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key).push(t);
+  }
+
+  const orderedRollups = [];
+  const seen = new Set();
+  for (const r of state.projects) {
+    const tasksForProj = grouped.get(r.project) || [];
+    const showEmptyProj = filter === "all" && ((r.total_turns || 0) > 0 || (r.active_memories || 0) > 0);
+    if (tasksForProj.length > 0 || showEmptyProj) {
+      orderedRollups.push({ rollup: r, tasks: tasksForProj });
+    }
+    seen.add(r.project);
+  }
+  for (const [proj, tasksForProj] of grouped.entries()) {
+    if (!seen.has(proj)) {
+      orderedRollups.push({
+        rollup: { project: proj, active_tasks: tasksForProj.filter((t) => t.Status === "active" || t.Status === "blocked").length, total_tasks: tasksForProj.length },
+        tasks: tasksForProj,
+      });
+    }
+  }
+
+  if (!orderedRollups.length) {
+    root.innerHTML = `<div class="card muted">暂无匹配工程或任务。</div>`;
+    return;
+  }
+
+  root.innerHTML = orderedRollups.map(({ rollup: r, tasks }) => {
+    const devs = (r.devices && r.devices.length) ? r.devices.join(", ") : "-";
+    const srcs = (r.sources && r.sources.length) ? r.sources.join(", ") : "-";
+    return `
+      <details open class="card project-group">
+        <summary class="project-summary">
+          <div class="row" style="justify-content:space-between">
+            <div class="row">
+              <strong>${esc(r.project)}</strong>
+              <span class="badge active">${r.active_tasks || 0} 活跃 / ${tasks.length} 任务</span>
+              <span class="badge ok">记忆 ${r.active_memories || 0} 生效${r.superseded_memories ? ` · ${r.superseded_memories} 已替代` : ""}</span>
+              <span class="badge">Checkpoint ${r.checkpoint_count || 0}</span>
+              ${r.undigested_turns ? `<span class="badge warn">待提炼 ${r.undigested_turns} 轮</span>` : ""}
+            </div>
+            <button type="button" class="btn btn-proj-mem" data-proj-mem="${esc(r.project)}">查看该工程记忆</button>
+          </div>
+          <div class="muted">设备: ${esc(devs)} · 工具: ${esc(srcs)}${r.total_turns ? ` · 原始对话 ${r.total_turns} 轮` : ""}${r.last_activity_at ? ` · 最近活跃: ${new Date(r.last_activity_at).toLocaleString()}` : ""}</div>
+        </summary>
+        <div class="project-body">
+          ${tasks.length
+            ? tasks.map((t) => renderTaskItemHTML(t, true)).join("")
+            : `<div class="muted">该工程暂无提炼后的任务条（已有对话将由后台按 2 分钟巡检自动生成）。</div>`}
+        </div>
+      </details>
+    `;
+  }).join("");
+
   root.querySelectorAll("[data-task-id]").forEach((el) => {
     el.addEventListener("click", () => openTask(el.dataset.taskId));
+  });
+  root.querySelectorAll("[data-proj-mem]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const proj = btn.dataset.projMem;
+      switchPage("memories");
+      const qEl = document.getElementById("mem-query");
+      if (qEl) qEl.value = proj === "general" ? "" : proj;
+      loadMemories();
+    });
   });
 }
 
@@ -208,6 +349,18 @@ async function openTask(id) {
     const t = data.task;
     const cps = data.checkpoints || [];
     const mems = data.memories || [];
+    const otherTasks = state.tasks.filter((x) => x.ID !== t.ID && x.Status !== "archived");
+    const mergeRowHTML = otherTasks.length ? `
+      <div class="card row" style="justify-content:space-between">
+        <span class="muted">碎片归并：将此任务的 Checkpoint 与记忆合并到</span>
+        <div class="row">
+          <select id="task-merge-target">
+            ${otherTasks.map((x) => `<option value="${esc(x.ID)}">[${esc(taskProjectKey(x))}] ${esc(x.Title)}</option>`).join("")}
+          </select>
+          <button type="button" id="btn-task-merge" class="btn">合并到目标任务</button>
+        </div>
+      </div>` : "";
+
     root.innerHTML = `
       <form id="task-edit-form" class="card form-grid">
         <div class="row" style="justify-content:space-between">
@@ -216,10 +369,14 @@ async function openTask(id) {
             ${["active","blocked","paused","done","archived"].map((s) => `<option value="${s}" ${t.Status===s?"selected":""}>${s}</option>`).join("")}
           </select>
         </div>
-        <input name="current_state" value="${esc(t.CurrentState)}" placeholder="当前进度">
+        <div class="row">
+          <input name="project" value="${esc(t.Project || "")}" placeholder="所属工程名 (如 omni-base / vericanon)" style="min-width:220px">
+          <input name="current_state" value="${esc(t.CurrentState)}" placeholder="当前进度" style="flex:1;min-width:240px">
+        </div>
         <textarea name="next_steps" rows="2" placeholder="下一步待办（每行一条）">${esc((t.NextSteps||[]).join("\n"))}</textarea>
         <div class="row end"><button type="submit" class="btn primary">保存任务状态</button></div>
       </form>
+      ${mergeRowHTML}
       <h3>跨设备 Checkpoint 时间线 (${cps.length})</h3>
       ${cps.map((cp) => `<div class="card">
         <div class="row" style="justify-content:space-between">
@@ -232,7 +389,7 @@ async function openTask(id) {
         ${(cp.Blockers||[]).length ? `<div class="muted">卡点: ${esc(cp.Blockers.join("; "))}</div>` : ""}
       </div>`).join("") || `<div class="card muted">暂无 Checkpoint</div>`}
       <h3>相关生效记忆 (${mems.length})</h3>
-      ${mems.map((m) => `<div class="card"><span class="badge active">${esc(m.Kind)}</span> ${esc(m.Content)}</div>`).join("") || `<div class="card muted">暂无关联记忆</div>`}
+      ${mems.map((m) => `<div class="card"><span class="badge active">${esc(m.Kind)}</span> <span class="muted">${esc(m.Scope)}</span> ${esc(m.Content)}</div>`).join("") || `<div class="card muted">暂无关联记忆</div>`}
     `;
     document.getElementById("task-edit-form").addEventListener("submit", async (ev) => {
       ev.preventDefault();
@@ -241,6 +398,7 @@ async function openTask(id) {
       await api(`/api/tasks/${encodeURIComponent(id)}`, {
         method: "POST",
         body: JSON.stringify({
+          project: fd.get("project"),
           status: fd.get("status"),
           current_state: fd.get("current_state"),
           next_steps: next,
@@ -248,6 +406,22 @@ async function openTask(id) {
       });
       toast("任务已更新");
       openTask(id);
+    });
+    document.getElementById("btn-task-merge")?.addEventListener("click", async () => {
+      const targetID = document.getElementById("task-merge-target")?.value;
+      if (!targetID) return;
+      if (!confirm("确认将该任务的 Checkpoint 和关联记忆合并至目标任务，并归档当前碎片任务？")) return;
+      try {
+        await api(`/api/tasks/${encodeURIComponent(id)}/merge`, {
+          method: "POST",
+          body: JSON.stringify({ target_task_id: targetID }),
+        });
+        toast("已完成任务合并");
+        await loadOverview();
+        openTask(targetID);
+      } catch (e) {
+        toast(e.message);
+      }
     });
   } catch (e) {
     root.innerHTML = `<div class="card muted">${esc(e.message)}</div>`;

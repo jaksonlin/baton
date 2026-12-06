@@ -10,6 +10,7 @@ import (
 
 	"baton/internal/collector"
 	"baton/internal/config"
+	"baton/internal/project"
 	"baton/internal/redact"
 	"baton/internal/rpc"
 )
@@ -120,11 +121,15 @@ func (s *Syncer) SyncOnce(ctx context.Context, allowTrailingFinal bool) (SyncSta
 	if len(all) > 0 {
 		inputs := make([]rpc.SyncTurnInput, 0, len(all))
 		for _, t := range all {
+			ws := t.Workspace
+			if gitRoot := project.ResolveGitRoot(ws); gitRoot != "" {
+				ws = gitRoot
+			}
 			inputs = append(inputs, rpc.SyncTurnInput{
 				SourceIDE:     t.SourceIDE,
 				SessionID:     t.SessionID,
 				TurnSeq:       t.TurnSeq,
-				Workspace:     redact.TextWithTerms(t.Workspace, cfg.RedactTerms),
+				Workspace:     redact.TextWithTerms(ws, cfg.RedactTerms),
 				GitBranch:     t.GitBranch,
 				ChangedFiles:  t.ChangedFiles,
 				UserText:      redact.TruncateRunes(redact.TextWithTerms(t.UserText, cfg.RedactTerms), 4000),

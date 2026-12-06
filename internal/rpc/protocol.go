@@ -17,6 +17,7 @@ const (
 	OpForget         = "forget"
 	OpOverviewGet    = "overview.get"
 	OpTaskUpdate     = "task.update"
+	OpTaskMerge      = "task.merge"
 	OpMemoryList     = "memory.list"
 	OpMemoryRestore  = "memory.restore"
 	OpDeviceCreate   = "device.create"
@@ -135,8 +136,10 @@ type DeviceView struct {
 }
 
 type OverviewGetResponse struct {
-	Devices []DeviceView  `json:"devices"`
-	Tasks   []domain.Task `json:"tasks"`
+	Devices     []DeviceView               `json:"devices"`
+	Tasks       []domain.Task              `json:"tasks"`
+	Projects    []store.ProjectRollup      `json:"projects,omitempty"`
+	TaskMetrics map[string]store.TaskMetrics `json:"task_metrics,omitempty"`
 }
 
 type TaskUpdateRequest struct {
@@ -150,6 +153,15 @@ type TaskUpdateRequest struct {
 }
 
 type TaskUpdateResponse struct {
+	Task domain.Task `json:"task"`
+}
+
+type TaskMergeRequest struct {
+	SourceID string `json:"source_task_id"`
+	TargetID string `json:"target_task_id"`
+}
+
+type TaskMergeResponse struct {
 	Task domain.Task `json:"task"`
 }
 

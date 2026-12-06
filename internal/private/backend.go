@@ -330,11 +330,7 @@ func (b *Backend) ResumeTask(ctx context.Context, req rpc.TaskResumeRequest) (rp
 		if err != nil {
 			return rpc.TaskResumeResponse{}, err
 		}
-		scope := ""
-		if task.Project != "" {
-			scope = "project:" + task.Project
-		}
-		mems, err := b.local.ListActiveMemories(ctx, scope, "", 15)
+		mems, err := b.local.ListTaskMemories(ctx, task.ID, task.Project, 25)
 		if err != nil {
 			return rpc.TaskResumeResponse{}, err
 		}
@@ -367,7 +363,11 @@ func (b *Backend) Overview(ctx context.Context) (rpc.OverviewGetResponse, error)
 		views = append(views, toDeviceView(d))
 		devSeen[d.ID] = struct{}{}
 	}
-	tasks, err := b.local.ListTasks(ctx, nil, 50)
+	tasks, err := b.local.ListTasks(ctx, nil, 200)
+	if err != nil {
+		return rpc.OverviewGetResponse{}, err
+	}
+	projects, taskMetrics, err := b.local.BuildRollups(ctx, tasks, time.Now().UTC())
 	if err != nil {
 		return rpc.OverviewGetResponse{}, err
 	}
@@ -389,9 +389,16 @@ func (b *Backend) Overview(ctx context.Context) (rpc.OverviewGetResponse, error)
 					taskSeen[t.ID] = struct{}{}
 				}
 			}
+			projects = mergeProjectRollups(projects, rOv.Projects)
+			taskMetrics = mergeTaskMetrics(taskMetrics, rOv.TaskMetrics)
 		}
 	}
-	return rpc.OverviewGetResponse{Devices: views, Tasks: tasks}, nil
+	return rpc.OverviewGetResponse{
+		Devices:     views,
+		Tasks:       tasks,
+		Projects:    projects,
+		TaskMetrics: taskMetrics,
+	}, nil
 }
 
 func (b *Backend) ListMemories(ctx context.Context, req rpc.MemoryListRequest) (rpc.MemoryListResponse, error) {

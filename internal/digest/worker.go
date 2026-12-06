@@ -8,11 +8,13 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"baton/internal/domain"
+	"baton/internal/project"
 	"baton/internal/store"
 )
 
@@ -201,22 +203,30 @@ func (w *Worker) DigestSession(ctx context.Context, deviceID, sessionID string) 
 	if err != nil || len(turns) == 0 {
 		return err
 	}
+	canonicalProj := inferBatchProject(turns)
 	tasks, err := w.store.ListTasks(ctx, []domain.TaskStatus{
 		domain.TaskStatusActive, domain.TaskStatusBlocked, domain.TaskStatusPaused,
-	}, 20)
+	}, 30)
 	if err != nil {
 		return err
+	}
+	if canonicalProj != "" {
+		sort.SliceStable(tasks, func(i, j int) bool {
+			mi := project.NormalizeProjectName(tasks[i].Project) == canonicalProj
+			mj := project.NormalizeProjectName(tasks[j].Project) == canonicalProj
+			return mi && !mj
+		})
 	}
 	memories, err := w.store.ListActiveMemories(ctx, "", "", 30)
 	if err != nil {
 		return err
 	}
 
-	patch, err := w.callLLM(ctx, deviceID, turns, tasks, memories)
+	patch, err := w.callLLM(ctx, deviceID, canonicalProj, turns, tasks, memories)
 	if err != nil {
 		return err
 	}
-	if err := w.applyPatch(ctx, deviceID, turns, tasks, patch); err != nil {
+	if err := w.applyPatch(ctx, deviceID, canonicalProj, turns, tasks, patch); err != nil {
 		return err
 	}
 
@@ -254,12 +264,13 @@ type digestPatch struct {
 	} `json:"upsert_memories"`
 }
 
-func (w *Worker) callLLM(ctx context.Context, deviceID string, turns []domain.RawTurn, tasks []domain.Task, memories []domain.Memory) (digestPatch, error) {
+func (w *Worker) callLLM(ctx context.Context, deviceID, canonicalProj string, turns []domain.RawTurn, tasks []domain.Task, memories []domain.Memory) (digestPatch, error) {
 	inputPayload := map[string]any{
-		"device_id":       deviceID,
-		"turns":           turns,
-		"active_tasks":    tasks,
-		"active_memories": memories,
+		"device_id":         deviceID,
+		"canonical_project": canonicalProj,
+		"turns":             turns,
+		"active_tasks":      tasks,
+		"active_memories":   memories,
 	}
 	userJSON, err := json.Marshal(inputPayload)
 	if err != nil {
@@ -273,7 +284,11 @@ Return ONLY valid JSON with keys "upsert_tasks", "add_checkpoints", "upsert_memo
   "add_checkpoints": [{"task_id":"", "task_title":"", "workspace":"", "summary":"", "decisions":[""], "blockers":[""]}],
   "upsert_memories": [{"kind":"preference|decision|pitfall|fact|environment", "scope":"global|project:<name>|device:<id>", "content":"", "task_id":"", "supersedes_id":""}]
 }
-Rules: reuse existing task id when updating an active task; set supersedes_id when a new decision/preference replaces an active memory; omit trivial chit-chat.`
+Rules:
+- Reuse existing task id when updating an active task; avoid creating separate micro-tasks per file/page under the same canonical_project — update the matching project task unless it is an independent workstream.
+- Set upsert_tasks.project to canonical_project when provided.
+- Set project-scoped upsert_memories.scope strictly to "project:" + canonical_project (never fragment into "project:foo-bar"); use "global" or "device:<id>" for cross-project rules.
+- Set supersedes_id when a new decision/preference replaces an active memory; omit trivial chit-chat.`
 
 	reqBody, err := json.Marshal(map[string]any{
 		"model":           w.cfg.Model,
@@ -331,12 +346,23 @@ Rules: reuse existing task id when updating an active task; set supersedes_id wh
 	return patch, nil
 }
 
-func (w *Worker) applyPatch(ctx context.Context, deviceID string, turns []domain.RawTurn, existingTasks []domain.Task, patch digestPatch) error {
+func (w *Worker) applyPatch(ctx context.Context, deviceID, canonicalProj string, turns []domain.RawTurn, existingTasks []domain.Task, patch digestPatch) error {
 	titleToID := make(map[string]string, len(existingTasks))
 	for _, t := range existingTasks {
 		titleToID[strings.ToLower(strings.TrimSpace(t.Title))] = t.ID
 	}
 	lastTurn := turns[len(turns)-1]
+	touchedTaskSet := make(map[string]struct{})
+	var touchedOrder []string
+	recordTouched := func(id string) {
+		if id == "" {
+			return
+		}
+		if _, ok := touchedTaskSet[id]; !ok {
+			touchedTaskSet[id] = struct{}{}
+			touchedOrder = append(touchedOrder, id)
+		}
+	}
 
 	for _, ut := range patch.UpsertTasks {
 		title := strings.TrimSpace(ut.Title)
@@ -354,7 +380,7 @@ func (w *Worker) applyPatch(ctx context.Context, deviceID string, turns []domain
 		saved, err := w.store.UpsertTask(ctx, domain.Task{
 			ID:           id,
 			Title:        title,
-			Project:      strings.TrimSpace(ut.Project),
+			Project:      alignProject(ut.Project, canonicalProj),
 			Status:       status,
 			Goal:         strings.TrimSpace(ut.Goal),
 			CurrentState: strings.TrimSpace(ut.CurrentState),
@@ -365,6 +391,7 @@ func (w *Worker) applyPatch(ctx context.Context, deviceID string, turns []domain
 			return err
 		}
 		titleToID[strings.ToLower(saved.Title)] = saved.ID
+		recordTouched(saved.ID)
 	}
 
 	for _, ac := range patch.AddCheckpoints {
@@ -382,7 +409,10 @@ func (w *Worker) applyPatch(ctx context.Context, deviceID string, turns []domain
 		}
 		var taskPatch *store.TaskPatch
 		if taskID == "" {
-			taskPatch = &store.TaskPatch{Title: strings.TrimSpace(ac.TaskTitle)}
+			taskPatch = &store.TaskPatch{
+				Title:   strings.TrimSpace(ac.TaskTitle),
+				Project: alignProject("", firstNonEmpty(canonicalProj, project.NormalizePath(ws))),
+			}
 			if taskPatch.Title == "" {
 				taskPatch.Title = "Session " + lastTurn.SessionID
 			}
@@ -400,6 +430,12 @@ func (w *Worker) applyPatch(ctx context.Context, deviceID string, turns []domain
 			return err
 		}
 		titleToID[strings.ToLower(savedTask.Title)] = savedTask.ID
+		recordTouched(savedTask.ID)
+	}
+
+	fallbackTaskID := ""
+	if len(touchedOrder) == 1 {
+		fallbackTaskID = touchedOrder[0]
 	}
 
 	for _, um := range patch.UpsertMemories {
@@ -411,15 +447,15 @@ func (w *Worker) applyPatch(ctx context.Context, deviceID string, turns []domain
 		if !kind.Valid() {
 			kind = domain.MemoryKindFact
 		}
-		scope := strings.TrimSpace(um.Scope)
-		if scope == "" {
-			scope = "global"
+		srcTaskID := strings.TrimSpace(um.TaskID)
+		if srcTaskID == "" {
+			srcTaskID = fallbackTaskID
 		}
 		_, err := w.store.SaveMemory(ctx, domain.Memory{
 			Kind:           kind,
-			Scope:          scope,
+			Scope:          alignScope(um.Scope, canonicalProj),
 			Content:        content,
-			SourceTaskID:   strings.TrimSpace(um.TaskID),
+			SourceTaskID:   srcTaskID,
 			SourceDeviceID: deviceID,
 		}, strings.TrimSpace(um.SupersedesID))
 		if err != nil {
@@ -427,6 +463,61 @@ func (w *Worker) applyPatch(ctx context.Context, deviceID string, turns []domain
 		}
 	}
 	return nil
+}
+
+func inferBatchProject(turns []domain.RawTurn) string {
+	counts := make(map[string]int)
+	for _, rt := range turns {
+		if p := project.NormalizePath(rt.Workspace); p != "" {
+			counts[p]++
+		}
+	}
+	best := ""
+	bestN := 0
+	for p, n := range counts {
+		if n > bestN || (n == bestN && p < best) {
+			best = p
+			bestN = n
+		}
+	}
+	return best
+}
+
+func alignProject(rawProj, canonicalProj string) string {
+	p := project.NormalizeProjectName(rawProj)
+	if canonicalProj != "" {
+		if p == "" || strings.HasPrefix(p, canonicalProj+"-") {
+			return canonicalProj
+		}
+	}
+	return p
+}
+
+func alignScope(rawScope, canonicalProj string) string {
+	s := strings.TrimSpace(rawScope)
+	if s == "" {
+		return "global"
+	}
+	if len(s) > 8 && strings.EqualFold(s[:8], "project:") {
+		suffix := project.NormalizeProjectName(s[8:])
+		if canonicalProj != "" && (suffix == "" || suffix == canonicalProj || strings.HasPrefix(suffix, canonicalProj+"-")) {
+			return "project:" + canonicalProj
+		}
+		if suffix != "" {
+			return "project:" + suffix
+		}
+		return "global"
+	}
+	return s
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func stripCodeFence(s string) string {

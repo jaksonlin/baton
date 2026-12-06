@@ -207,6 +207,12 @@ func (c *Client) UpdateTask(ctx context.Context, req TaskUpdateRequest) (TaskUpd
 	return out, err
 }
 
+func (c *Client) MergeTasks(ctx context.Context, req TaskMergeRequest) (TaskMergeResponse, error) {
+	var out TaskMergeResponse
+	err := c.Call(ctx, OpTaskMerge, req, &out)
+	return out, err
+}
+
 func (c *Client) ListMemories(ctx context.Context, req MemoryListRequest) (MemoryListResponse, error) {
 	var out MemoryListResponse
 	err := c.Call(ctx, OpMemoryList, req, &out)

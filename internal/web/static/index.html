@@ -68,16 +68,24 @@
       </div>
       <div id="devices-grid" class="cards-grid"></div>
 
+      <div id="overview-stats" class="stat-strip" hidden></div>
+
       <div class="section-head">
         <h2>跨设备任务线</h2>
-        <select id="task-filter">
-          <option value="all">全部状态</option>
-          <option value="active">Active</option>
-          <option value="blocked">Blocked</option>
-          <option value="paused">Paused</option>
-          <option value="done">Done</option>
-          <option value="archived">Archived</option>
-        </select>
+        <div class="row">
+          <div class="seg-group">
+            <button type="button" id="view-by-project" class="btn primary">按工程归集</button>
+            <button type="button" id="view-flat" class="btn">平铺列表</button>
+          </div>
+          <select id="task-filter">
+            <option value="all">全部状态</option>
+            <option value="active">Active</option>
+            <option value="blocked">Blocked</option>
+            <option value="paused">Paused</option>
+            <option value="done">Done</option>
+            <option value="archived">Archived</option>
+          </select>
+        </div>
       </div>
       <div id="tasks-list" class="stack"></div>
     </section>

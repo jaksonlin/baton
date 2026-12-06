@@ -166,3 +166,38 @@ pre {
   word-break: break-all;
 }
 .source-item details summary { cursor: pointer; font-size: 12px; }
+.stat-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+.seg-group { display: flex; gap: 4px; }
+.card.project-group { padding: 0; overflow: hidden; }
+.project-summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.project-summary::-webkit-details-marker { display: none; }
+.project-body {
+  padding: 10px 14px 14px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.task-item {
+  background: #0f172a;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+  cursor: pointer;
+  transition: border-color .15s;
+}
+.task-item:hover { border-color: var(--accent); }
+.task-item.archived { opacity: .65; }
+.badge.warn { border-color: var(--warn); color: #fcd34d; }

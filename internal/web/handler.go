@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"strings"
 
 	"baton/internal/config"
+	"baton/internal/domain"
 	"baton/internal/rpc"
 )
 
@@ -126,6 +128,32 @@ func NewHandler(client rpc.Backend, cfg config.ClientConfig, ctrl SyncController
 		in.ID = r.PathValue("id")
 		res, err := client.UpdateTask(r.Context(), in)
 		if err != nil {
+			writeErr(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	})
+
+	mux.HandleFunc("POST /api/tasks/{id}/merge", func(w http.ResponseWriter, r *http.Request) {
+		if !requireClient(w, client) {
+			return
+		}
+		var in rpc.TaskMergeRequest
+		if err := decodeJSON(r, &in); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		in.SourceID = r.PathValue("id")
+		if strings.TrimSpace(in.SourceID) == "" || strings.TrimSpace(in.TargetID) == "" {
+			writeErr(w, http.StatusBadRequest, "target_task_id is required")
+			return
+		}
+		res, err := client.MergeTasks(r.Context(), in)
+		if err != nil {
+			if errors.Is(err, domain.ErrValidation) {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
 			writeErr(w, http.StatusBadGateway, err.Error())
 			return
 		}

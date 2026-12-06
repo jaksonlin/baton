@@ -129,6 +129,40 @@ func TestWebHandlerRoutesAndGuards(t *testing.T) {
 	}
 	_ = updRes.Body.Close()
 
+	// Overview rollups + task merge route.
+	fragRes, err := client.AddCheckpoint(ctx, rpc.CheckpointAddRequest{
+		TaskTitle: "Frag Web Task",
+		Project:   "baton",
+		Status:    "active",
+		Summary:   "Sub step",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ovHttp, err := http.Get(webSrv.URL + "/api/overview")
+	if err != nil || ovHttp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/overview failed: %v %v", err, ovHttp)
+	}
+	var ovData rpc.OverviewGetResponse
+	_ = json.NewDecoder(ovHttp.Body).Decode(&ovData)
+	_ = ovHttp.Body.Close()
+	if len(ovData.Projects) == 0 || ovData.TaskMetrics[cpRes.Task.ID].CheckpointCount != 1 {
+		t.Fatalf("expected project rollup & task metrics, got projects=%+v metrics=%+v", ovData.Projects, ovData.TaskMetrics)
+	}
+	mrgRes, err := http.Post(webSrv.URL+"/api/tasks/"+fragRes.Task.ID+"/merge", "application/json",
+		strings.NewReader(`{"target_task_id":"`+cpRes.Task.ID+`"}`))
+	if err != nil || mrgRes.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/tasks/.../merge failed: %v %v", err, mrgRes)
+	}
+	_ = mrgRes.Body.Close()
+	taskRes, _ := http.Get(webSrv.URL + "/api/tasks/" + cpRes.Task.ID)
+	var resumeOut rpc.TaskResumeResponse
+	_ = json.NewDecoder(taskRes.Body).Decode(&resumeOut)
+	_ = taskRes.Body.Close()
+	if len(resumeOut.Checkpoints) != 2 {
+		t.Fatalf("expected 2 merged checkpoints, got %d", len(resumeOut.Checkpoints))
+	}
+
 	// Create device + snippets.
 	devRes, err := http.Post(webSrv.URL+"/api/devices", "application/json",
 		strings.NewReader(`{"id":"home-mac","name":"Mac","os":"darwin","default_client":"antigravity"}`))

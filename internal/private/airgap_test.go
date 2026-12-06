@@ -250,6 +250,24 @@ func TestReadOnlyPrivateModeNeverSendsWritesOverWire(t *testing.T) {
 		t.Fatalf("expected clean no-release update response, got: %s", string(updRes))
 	}
 
+	// Merging two local private tasks stays strictly inside private.db (zero remote writes).
+	postOK(t, "http://"+addr+"/mcp", `{"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"baton_checkpoint","arguments":{"task_title":"Frag Local Task","summary":"to merge"}}}`)
+	ovRes, err := http.Get("http://" + addr + "/api/overview")
+	if err != nil || ovRes.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/overview failed: %v %v", err, ovRes)
+	}
+	var ovData struct {
+		Tasks       []domain.Task       `json:"tasks"`
+		Projects    []store.ProjectRollup `json:"projects"`
+		TaskMetrics map[string]store.TaskMetrics `json:"task_metrics"`
+	}
+	_ = json.NewDecoder(ovRes.Body).Decode(&ovData)
+	_ = ovRes.Body.Close()
+	if len(ovData.Tasks) < 2 || len(ovData.Projects) == 0 || len(ovData.TaskMetrics) == 0 {
+		t.Fatalf("expected local tasks + rollups in overview, got tasks=%d projects=%d metrics=%d", len(ovData.Tasks), len(ovData.Projects), len(ovData.TaskMetrics))
+	}
+	postOK(t, "http://"+addr+"/api/tasks/"+ovData.Tasks[0].ID+"/merge", `{"target_task_id":"`+ovData.Tasks[1].ID+`"}`)
+
 	cancel()
 	if err := <-errCh; err != nil {
 		t.Fatalf("daemon exited with error: %v", err)

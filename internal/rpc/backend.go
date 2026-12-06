@@ -20,6 +20,7 @@ type Backend interface {
 	Forget(ctx context.Context, req ForgetRequest) (ForgetResponse, error)
 	Overview(ctx context.Context) (OverviewGetResponse, error)
 	UpdateTask(ctx context.Context, req TaskUpdateRequest) (TaskUpdateResponse, error)
+	MergeTasks(ctx context.Context, req TaskMergeRequest) (TaskMergeResponse, error)
 	ListMemories(ctx context.Context, req MemoryListRequest) (MemoryListResponse, error)
 	RestoreMemory(ctx context.Context, id string) (MemoryRestoreResponse, error)
 	CreateDevice(ctx context.Context, req DeviceCreateRequest) (DeviceCreateResponse, error)

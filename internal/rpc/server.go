@@ -13,6 +13,7 @@ import (
 
 	"baton/internal/crypto"
 	"baton/internal/domain"
+	"baton/internal/project"
 	"baton/internal/store"
 )
 
@@ -139,6 +140,9 @@ func (s *Server) dispatch(ctx context.Context, req crypto.RequestPayload) crypto
 	case OpTaskUpdate:
 		_ = s.store.TouchDevice(ctx, dev.ID, "", s.now())
 		data, opErr = s.opTaskUpdate(ctx, req.Body)
+	case OpTaskMerge:
+		_ = s.store.TouchDevice(ctx, dev.ID, "", s.now())
+		data, opErr = s.opTaskMerge(ctx, req.Body)
 	case OpMemoryList:
 		_ = s.store.TouchDevice(ctx, dev.ID, "", s.now())
 		data, opErr = s.opMemoryList(ctx, req.Body)
@@ -245,11 +249,7 @@ func (s *Server) opTaskResume(ctx context.Context, body json.RawMessage) (TaskRe
 	if err != nil {
 		return TaskResumeResponse{}, err
 	}
-	scope := ""
-	if task.Project != "" {
-		scope = "project:" + task.Project
-	}
-	mems, err := s.store.ListActiveMemories(ctx, scope, "", 15)
+	mems, err := s.store.ListTaskMemories(ctx, task.ID, task.Project, 25)
 	if err != nil {
 		return TaskResumeResponse{}, err
 	}
@@ -392,11 +392,20 @@ func (s *Server) opOverviewGet(ctx context.Context) (OverviewGetResponse, error)
 	for _, d := range devs {
 		views = append(views, toDeviceView(d))
 	}
-	tasks, err := s.store.ListTasks(ctx, nil, 50)
+	tasks, err := s.store.ListTasks(ctx, nil, 200)
 	if err != nil {
 		return OverviewGetResponse{}, err
 	}
-	return OverviewGetResponse{Devices: views, Tasks: tasks}, nil
+	projects, metrics, err := s.store.BuildRollups(ctx, tasks, s.now())
+	if err != nil {
+		return OverviewGetResponse{}, err
+	}
+	return OverviewGetResponse{
+		Devices:     views,
+		Tasks:       tasks,
+		Projects:    projects,
+		TaskMetrics: metrics,
+	}, nil
 }
 
 func (s *Server) opTaskUpdate(ctx context.Context, body json.RawMessage) (TaskUpdateResponse, error) {
@@ -412,7 +421,7 @@ func (s *Server) opTaskUpdate(ctx context.Context, body json.RawMessage) (TaskUp
 		task.Title = v
 	}
 	if v := strings.TrimSpace(in.Project); v != "" {
-		task.Project = v
+		task.Project = project.NormalizeProjectName(v)
 	}
 	if v := strings.TrimSpace(in.Status); v != "" {
 		task.Status = domain.TaskStatus(v)
@@ -432,6 +441,18 @@ func (s *Server) opTaskUpdate(ctx context.Context, body json.RawMessage) (TaskUp
 		return TaskUpdateResponse{}, err
 	}
 	return TaskUpdateResponse{Task: saved}, nil
+}
+
+func (s *Server) opTaskMerge(ctx context.Context, body json.RawMessage) (TaskMergeResponse, error) {
+	var in TaskMergeRequest
+	if err := decodeBody(body, &in); err != nil {
+		return TaskMergeResponse{}, err
+	}
+	merged, err := s.store.MergeTasks(ctx, in.SourceID, in.TargetID, s.now())
+	if err != nil {
+		return TaskMergeResponse{}, err
+	}
+	return TaskMergeResponse{Task: merged}, nil
 }
 
 func (s *Server) opMemoryList(ctx context.Context, body json.RawMessage) (MemoryListResponse, error) {
