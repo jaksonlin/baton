@@ -89,7 +89,7 @@ $upgradeCmd
 
     Write-Host "[4/4] Activating releases directory ($RemoteReleasesDir)..."
     $remoteLf = $remoteScript -replace "`r`n", "`n"
-    $remoteLf | ssh $HostAddr "bash -s"
+    $remoteLf | ssh $HostAddr "tr -d '\r' | bash -s"
     if ($LASTEXITCODE -ne 0) { throw "remote activation failed" }
 
     Write-Host "Release $Version published successfully to $HostAddr ($RemoteReleasesDir)!"
