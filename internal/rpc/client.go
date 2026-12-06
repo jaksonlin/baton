@@ -159,3 +159,39 @@ func (c *Client) Forget(ctx context.Context, req ForgetRequest) (ForgetResponse,
 	err := c.Call(ctx, OpForget, req, &out)
 	return out, err
 }
+
+func (c *Client) Overview(ctx context.Context) (OverviewGetResponse, error) {
+	var out OverviewGetResponse
+	err := c.Call(ctx, OpOverviewGet, struct{}{}, &out)
+	return out, err
+}
+
+func (c *Client) UpdateTask(ctx context.Context, req TaskUpdateRequest) (TaskUpdateResponse, error) {
+	var out TaskUpdateResponse
+	err := c.Call(ctx, OpTaskUpdate, req, &out)
+	return out, err
+}
+
+func (c *Client) ListMemories(ctx context.Context, req MemoryListRequest) (MemoryListResponse, error) {
+	var out MemoryListResponse
+	err := c.Call(ctx, OpMemoryList, req, &out)
+	return out, err
+}
+
+func (c *Client) RestoreMemory(ctx context.Context, id string) (MemoryRestoreResponse, error) {
+	var out MemoryRestoreResponse
+	err := c.Call(ctx, OpMemoryRestore, MemoryRestoreRequest{ID: id}, &out)
+	return out, err
+}
+
+func (c *Client) CreateDevice(ctx context.Context, req DeviceCreateRequest) (DeviceCreateResponse, error) {
+	var out DeviceCreateResponse
+	err := c.Call(ctx, OpDeviceCreate, req, &out)
+	return out, err
+}
+
+func (c *Client) RevokeDevice(ctx context.Context, id string) (DeviceRevokeResponse, error) {
+	var out DeviceRevokeResponse
+	err := c.Call(ctx, OpDeviceRevoke, DeviceRevokeRequest{ID: id}, &out)
+	return out, err
+}

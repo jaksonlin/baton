@@ -62,6 +62,7 @@ func TestSyncOnceRedactsPushesAndHandlesOutage(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	disableWSL := false
 	cfg := config.ClientConfig{
 		ServerURL:         httpSrv.URL,
 		ServerPubKey:      crypto.EncodePublicKey(priv.PublicKey()),
@@ -70,6 +71,7 @@ func TestSyncOnceRedactsPushesAndHandlesOutage(t *testing.T) {
 		CursorsPath:       filepath.Join(localDir, "cursors.json"),
 		AntigravityDir:    agDir,
 		CursorProjectsDir: curProjDir,
+		AutoDiscoverWSL:   &disableWSL,
 	}
 
 	// Simulate temporary offline server first -> cursor MUST NOT advance!

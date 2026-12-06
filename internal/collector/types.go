@@ -123,6 +123,9 @@ func ExtractGitContext(dir string) (branch string, changedFiles []string) {
 	if strings.TrimSpace(dir) == "" {
 		return "", nil
 	}
+	if IsWSLUNCPath(dir) {
+		return ReadGitBranchFromHeadFile(dir), nil
+	}
 	info, err := os.Stat(dir)
 	if err != nil || !info.IsDir() {
 		return "", nil

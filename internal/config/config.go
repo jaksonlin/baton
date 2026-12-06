@@ -11,17 +11,22 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// ClientConfig holds settings loaded from ~/.baton/config.toml for baton sync and baton mcp.
+// ClientConfig holds settings loaded from ~/.baton/config.toml for baton daemon, tray, sync, and mcp.
 type ClientConfig struct {
-	ServerURL                 string `toml:"server_url"`
-	ServerPubKey              string `toml:"server_pubkey"`
-	DeviceToken               string `toml:"device_token"`
-	BriefingPath              string `toml:"briefing_path"`
-	CursorsPath               string `toml:"cursors_path"`
-	AntigravityDir            string `toml:"antigravity_dir"`
-	CursorProjectsDir         string `toml:"cursor_projects_dir"`
-	CursorWorkspaceStorageDir string `toml:"cursor_workspace_storage_dir"`
-	SyncInterval              string `toml:"sync_interval"`
+	ServerURL                 string   `toml:"server_url"`
+	ServerPubKey              string   `toml:"server_pubkey"`
+	DeviceToken               string   `toml:"device_token"`
+	ListenAddr                string   `toml:"listen_addr"`
+	BriefingPath              string   `toml:"briefing_path"`
+	CursorsPath               string   `toml:"cursors_path"`
+	AntigravityDir            string   `toml:"antigravity_dir"`
+	AntigravityDirs           []string `toml:"antigravity_dirs"`
+	CursorProjectsDir         string   `toml:"cursor_projects_dir"`
+	CursorProjectsDirs        []string `toml:"cursor_projects_dirs"`
+	CursorWorkspaceStorageDir string   `toml:"cursor_workspace_storage_dir"`
+	AutoDiscoverWSL           *bool    `toml:"auto_discover_wsl"`
+	AutoWakeDaemon            *bool    `toml:"auto_wake_daemon"`
+	SyncInterval              string   `toml:"sync_interval"`
 }
 
 // DefaultConfigPath returns ~/.baton/config.toml.
@@ -62,6 +67,9 @@ func (c *ClientConfig) ApplyDefaults() {
 	home, _ := os.UserHomeDir()
 	batonDir := filepath.Join(home, ".baton")
 
+	if strings.TrimSpace(c.ListenAddr) == "" {
+		c.ListenAddr = "127.0.0.1:7788"
+	}
 	if strings.TrimSpace(c.BriefingPath) == "" {
 		c.BriefingPath = filepath.Join(batonDir, "briefing.md")
 	}
@@ -86,6 +94,63 @@ func (c *ClientConfig) ApplyDefaults() {
 	c.AntigravityDir = expandHome(c.AntigravityDir)
 	c.CursorProjectsDir = expandHome(c.CursorProjectsDir)
 	c.CursorWorkspaceStorageDir = expandHome(c.CursorWorkspaceStorageDir)
+	for i := range c.AntigravityDirs {
+		c.AntigravityDirs[i] = expandHome(c.AntigravityDirs[i])
+	}
+	for i := range c.CursorProjectsDirs {
+		c.CursorProjectsDirs[i] = expandHome(c.CursorProjectsDirs[i])
+	}
+}
+
+// WSLDiscoveryEnabled reports whether Windows should auto-discover Running WSL distros.
+func (c ClientConfig) WSLDiscoveryEnabled() bool {
+	if c.AutoDiscoverWSL != nil {
+		return *c.AutoDiscoverWSL
+	}
+	return runtime.GOOS == "windows"
+}
+
+// AutoWakeEnabled reports whether baton mcp should silently wake the local daemon if offline.
+func (c ClientConfig) AutoWakeEnabled() bool {
+	if c.AutoWakeDaemon != nil {
+		return *c.AutoWakeDaemon
+	}
+	return true
+}
+
+// EffectiveAntigravityDirs returns deduplicated Antigravity root directories to scan.
+func (c ClientConfig) EffectiveAntigravityDirs() []string {
+	return mergeUniquePaths(c.AntigravityDir, c.AntigravityDirs)
+}
+
+// EffectiveCursorProjectsDirs returns deduplicated Cursor projects directories to scan.
+func (c ClientConfig) EffectiveCursorProjectsDirs() []string {
+	return mergeUniquePaths(c.CursorProjectsDir, c.CursorProjectsDirs)
+}
+
+func mergeUniquePaths(single string, extra []string) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	add := func(raw string) {
+		p := expandHome(raw)
+		if p == "" {
+			return
+		}
+		key := p
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(p)
+		}
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		out = append(out, p)
+	}
+	add(single)
+	for _, p := range extra {
+		add(p)
+	}
+	return out
 }
 
 // ParseSyncInterval parses SyncInterval, falling back to 15s on empty or invalid durations.

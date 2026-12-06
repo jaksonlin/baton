@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -120,5 +122,74 @@ func TestMCPCrossDeviceStdioFlow(t *testing.T) {
 	}
 	if !strings.Contains(lines[7], "status=done") {
 		t.Fatalf("forget response missing done status: %s", lines[7])
+	}
+}
+
+func TestMCPStreamableHTTP(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(filepath.Join(t.TempDir(), "baton.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	_, tok, _ := st.CreateDeviceToken(ctx, "win-tray", "Win Tray", "windows", "mixed")
+	priv, err := crypto.LoadOrCreateServerKey(filepath.Join(t.TempDir(), "server.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rpcSrv := httptest.NewServer(rpc.NewServer(st, priv, nil, nil).Handler())
+	defer rpcSrv.Close()
+
+	client, err := rpc.NewClient(rpcSrv.URL, crypto.EncodePublicKey(priv.PublicKey()), tok, rpcSrv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = client.AddCheckpoint(ctx, rpc.CheckpointAddRequest{
+		TaskTitle: "HTTP MCP Check",
+		Project:   "baton",
+		Status:    "active",
+		Summary:   "Serving MCP over localhost HTTP",
+	})
+
+	mcpHTTP := httptest.NewServer(NewServer(client, "test-http").HTTPHandler())
+	defer mcpHTTP.Close()
+
+	post := func(body string, origin string) (int, string) {
+		req, _ := http.NewRequest(http.MethodPost, mcpHTTP.URL, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		resp, err := mcpHTTP.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+
+	// Non-local origin must be blocked.
+	if code, _ := post(`{"jsonrpc":"2.0","id":1,"method":"ping"}`, "https://evil.example"); code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-origin POST, got %d", code)
+	}
+
+	// Notification returns 202.
+	if code, _ := post(`{"jsonrpc":"2.0","method":"notifications/initialized"}`, ""); code != http.StatusAccepted {
+		t.Fatalf("expected 202 for notification, got %d", code)
+	}
+
+	// tools/list returns 6 tools.
+	code, listBody := post(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, "http://127.0.0.1:7788")
+	if code != http.StatusOK || !strings.Contains(listBody, "baton_briefing") {
+		t.Fatalf("tools/list failed: code=%d body=%s", code, listBody)
+	}
+
+	// tools/call baton_briefing succeeds.
+	code, briefBody := post(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"baton_briefing","arguments":{}}}`, "")
+	if code != http.StatusOK || !strings.Contains(briefBody, "HTTP MCP Check") {
+		t.Fatalf("tools/call briefing failed: code=%d body=%s", code, briefBody)
 	}
 }

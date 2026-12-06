@@ -332,6 +332,88 @@ func (s *Store) ListActiveMemories(ctx context.Context, scope, taskID string, li
 	return out, rows.Err()
 }
 
+// ListMemories returns memories filtered by optional status ("all" or empty for any) and substring query.
+func (s *Store) ListMemories(ctx context.Context, status, query string, limit int) ([]domain.Memory, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	sqlStr := `
+		SELECT id, kind, scope, content, source_task_id, source_device_id, status, superseded_by, valid_from, valid_until, created_at, updated_at
+		FROM memories WHERE 1=1`
+	var args []any
+	st := strings.ToLower(strings.TrimSpace(status))
+	if st != "" && st != "all" {
+		sqlStr += " AND status = ?"
+		args = append(args, st)
+	}
+	if q := strings.TrimSpace(query); q != "" {
+		pat := "%" + q + "%"
+		sqlStr += " AND (content LIKE ? OR scope LIKE ? OR kind LIKE ?)"
+		args = append(args, pat, pat, pat)
+	}
+	sqlStr += " ORDER BY updated_at DESC LIMIT ?"
+	args = append(args, limit)
+
+	rows, err := s.db.QueryContext(ctx, sqlStr, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []domain.Memory
+	for rows.Next() {
+		m, err := scanMemory(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// RestoreMemory reactivates a superseded or retracted memory and restores it to search_index.
+func (s *Store) RestoreMemory(ctx context.Context, id string, at time.Time) (domain.Memory, error) {
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	id = strings.TrimSpace(id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return domain.Memory{}, err
+	}
+	defer tx.Rollback()
+
+	row := tx.QueryRowContext(ctx, `
+		SELECT id, kind, scope, content, source_task_id, source_device_id, status, superseded_by, valid_from, valid_until, created_at, updated_at
+		FROM memories WHERE id = ?`, id)
+	m, err := scanMemory(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.Memory{}, ErrNotFound
+	}
+	if err != nil {
+		return domain.Memory{}, err
+	}
+
+	m.Status = domain.MemoryStatusActive
+	m.SupersededBy = ""
+	m.ValidUntil = nil
+	m.UpdatedAt = at
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE memories SET status = 'active', superseded_by = '', valid_until = NULL, updated_at = ?
+		WHERE id = ?`, formatTime(at), m.ID); err != nil {
+		return domain.Memory{}, err
+	}
+	if err := indexDocTx(ctx, tx, "memory", m.ID, m.SourceDeviceID, scopeToProject(m.Scope), string(m.Kind),
+		formatTime(m.UpdatedAt), m.Scope+" "+string(m.Kind), m.Content); err != nil {
+		return domain.Memory{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return domain.Memory{}, err
+	}
+	return m, nil
+}
+
 // InsertRawTurns idempotently stores sanitized raw turns and indexes newly inserted rows into FTS5.
 func (s *Store) InsertRawTurns(ctx context.Context, turns []domain.RawTurn) (inserted int, skipped int, err error) {
 	if len(turns) == 0 {

@@ -16,11 +16,13 @@ import (
 
 	"baton/internal/config"
 	"baton/internal/crypto"
+	"baton/internal/daemon"
 	"baton/internal/digest"
 	"baton/internal/mcp"
 	"baton/internal/rpc"
 	"baton/internal/store"
 	"baton/internal/syncer"
+	"baton/internal/web"
 )
 
 func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -147,11 +149,109 @@ func runMCP(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	if err != nil {
 		return err
 	}
+	if cfg.AutoWakeEnabled() {
+		go daemon.EnsureRunning(cfg, *cfgPath)
+	}
 	client, err := rpc.NewClient(cfg.ServerURL, cfg.ServerPubKey, cfg.DeviceToken, nil)
 	if err != nil {
 		return err
 	}
 	return mcp.NewServer(client, version).Serve(ctx, stdin, stdout)
+}
+
+func runDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("daemon", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	cfgPath := fs.String("config", config.DefaultConfigPath(), "Client config TOML path")
+	listenFlag := fs.String("listen", "", "Override listen_addr from config")
+	intervalFlag := fs.String("interval", "", "Override sync_interval from config")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	cfg, err := config.LoadClientConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(*listenFlag) != "" {
+		cfg.ListenAddr = strings.TrimSpace(*listenFlag)
+	}
+	if strings.TrimSpace(*intervalFlag) != "" {
+		cfg.SyncInterval = *intervalFlag
+	}
+	if _, ok := daemon.CheckHealth(cfg.ListenAddr); ok {
+		fmt.Fprintf(stdout, "baton daemon already running on http://%s\n", cfg.ListenAddr)
+		return nil
+	}
+
+	client, err := rpc.NewClient(cfg.ServerURL, cfg.ServerPubKey, cfg.DeviceToken, nil)
+	if err != nil {
+		return err
+	}
+	logger := log.New(stderr, "", log.LstdFlags)
+	d := daemon.New(cfg, client, version, logger)
+	fmt.Fprintf(stdout, "baton daemon listening on http://%s (UI + /mcp + /health + sync)\n", cfg.ListenAddr)
+	return d.Run(ctx)
+}
+
+func runUI(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("ui", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	cfgPath := fs.String("config", config.DefaultConfigPath(), "Client config TOML path")
+	listenFlag := fs.String("listen", "", "Override listen_addr from config")
+	noBrowser := fs.Bool("no-browser", false, "Do not open system browser automatically")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	cfg, err := config.LoadClientConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(*listenFlag) != "" {
+		cfg.ListenAddr = strings.TrimSpace(*listenFlag)
+	}
+	urlStr := "http://" + cfg.ListenAddr
+
+	if _, ok := daemon.CheckHealth(cfg.ListenAddr); ok {
+		fmt.Fprintf(stdout, "baton ui: connected to running daemon at %s\n", urlStr)
+		if !*noBrowser {
+			_ = daemon.OpenBrowser(urlStr)
+		}
+		return nil
+	}
+
+	client, err := rpc.NewClient(cfg.ServerURL, cfg.ServerPubKey, cfg.DeviceToken, nil)
+	if err != nil {
+		return err
+	}
+	ln, err := net.Listen("tcp", cfg.ListenAddr)
+	if err != nil {
+		return err
+	}
+	actualURL := "http://" + ln.Addr().String()
+	fmt.Fprintf(stdout, "baton ui listening on %s\n", actualURL)
+	if !*noBrowser {
+		_ = daemon.OpenBrowser(actualURL)
+	}
+
+	srv := &http.Server{
+		Handler:           web.NewHandler(client, cfg, nil),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
+	}()
+	err = srv.Serve(ln)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
 }
 
 func runToken(ctx context.Context, args []string, stdout, stderr io.Writer) error {

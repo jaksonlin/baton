@@ -1,0 +1,19 @@
+[Unit]
+Description=Baton Encrypted Cross-Device Memory Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=baton
+Group=baton
+WorkingDirectory=/var/lib/baton
+ExecStart=/usr/local/bin/baton serve --listen 127.0.0.1:8080 --db /var/lib/baton/baton.db --key /var/lib/baton/server.key
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/baton
+
+[Install]
+WantedBy=multi-user.target

@@ -19,6 +19,7 @@ type SyncStats struct {
 	Inserted      int
 	Skipped       int
 	BriefingBytes int
+	WSLDistros    []string
 }
 
 // Syncer incrementally captures Antigravity/Cursor transcripts, redacts secrets, pushes encrypted RPCs, and refreshes briefing.md.
@@ -45,16 +46,42 @@ func (s *Syncer) SyncOnce(ctx context.Context, allowTrailingFinal bool) (SyncSta
 		return stats, err
 	}
 
-	agTurns, agUpdates, err := collector.CollectAntigravity(s.cfg.AntigravityDir, cursors)
-	if err != nil {
-		return stats, err
-	}
-	curTurns, curUpdates, err := collector.CollectCursor(s.cfg.CursorProjectsDir, s.cfg.CursorWorkspaceStorageDir, cursors, allowTrailingFinal)
-	if err != nil {
-		return stats, err
+	agDirs := s.cfg.EffectiveAntigravityDirs()
+	curDirs := s.cfg.EffectiveCursorProjectsDirs()
+	if s.cfg.WSLDiscoveryEnabled() {
+		distros := collector.DiscoverRunningWSLDistros()
+		stats.WSLDistros = distros
+		wslAG, wslCur := collector.DiscoverWSLIDEPaths(distros)
+		agDirs = appendUniquePaths(agDirs, wslAG)
+		curDirs = appendUniquePaths(curDirs, wslCur)
 	}
 
-	all := append(agTurns, curTurns...)
+	var all []collector.CollectedTurn
+	pendingUpdates := make(map[string]collector.CursorEntry)
+
+	for _, dir := range agDirs {
+		turns, updates, err := collector.CollectAntigravity(dir, cursors)
+		if err != nil {
+			s.logger.Printf("baton sync antigravity (%s): %v", dir, err)
+			continue
+		}
+		all = append(all, turns...)
+		for k, v := range updates {
+			pendingUpdates[k] = v
+		}
+	}
+	for _, dir := range curDirs {
+		turns, updates, err := collector.CollectCursor(dir, s.cfg.CursorWorkspaceStorageDir, cursors, allowTrailingFinal)
+		if err != nil {
+			s.logger.Printf("baton sync cursor (%s): %v", dir, err)
+			continue
+		}
+		all = append(all, turns...)
+		for k, v := range updates {
+			pendingUpdates[k] = v
+		}
+	}
+
 	stats.Collected = len(all)
 
 	if len(all) > 0 {
@@ -87,11 +114,8 @@ func (s *Syncer) SyncOnce(ctx context.Context, allowTrailingFinal bool) (SyncSta
 		}
 	}
 
-	if len(agUpdates) > 0 || len(curUpdates) > 0 {
-		for k, v := range agUpdates {
-			cursors.Sessions[k] = v
-		}
-		for k, v := range curUpdates {
+	if len(pendingUpdates) > 0 {
+		for k, v := range pendingUpdates {
 			cursors.Sessions[k] = v
 		}
 		if err := collector.SaveCursors(s.cfg.CursorsPath, cursors); err != nil {
@@ -138,6 +162,20 @@ func (s *Syncer) Run(ctx context.Context, interval time.Duration) error {
 			}
 		}
 	}
+}
+
+func appendUniquePaths(base, extra []string) []string {
+	seen := make(map[string]struct{}, len(base))
+	for _, p := range base {
+		seen[p] = struct{}{}
+	}
+	for _, p := range extra {
+		if _, ok := seen[p]; !ok {
+			seen[p] = struct{}{}
+			base = append(base, p)
+		}
+	}
+	return base
 }
 
 func writeAtomicFile(path string, data []byte) error {

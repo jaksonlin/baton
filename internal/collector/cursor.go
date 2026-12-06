@@ -35,6 +35,7 @@ func CollectCursor(projectsDir, workspaceStorageDir string, cursors *CursorState
 	}
 
 	slugMap := loadCursorWorkspaceMap(workspaceStorageDir)
+	projWSLDistro, projInWSL := WSLDistroFromUNC(projectsDir)
 	gitCache := make(map[string]gitCacheEntry)
 	updates := make(map[string]CursorEntry)
 	var turns []CollectedTurn
@@ -45,8 +46,21 @@ func CollectCursor(projectsDir, workspaceStorageDir string, cursors *CursorState
 		}
 		slug := projDir.Name()
 		workspace := slug
-		if mapped, ok := slugMap[strings.ToLower(slug)]; ok && mapped != "" {
-			workspace = mapped
+		gitProbeDir := ""
+		if mapped, ok := slugMap[strings.ToLower(slug)]; ok && mapped.workspace != "" {
+			workspace = mapped.workspace
+			switch {
+			case mapped.wslDistro != "" && strings.HasPrefix(mapped.workspace, "/"):
+				distro := mapped.wslDistro
+				if projInWSL {
+					distro = projWSLDistro
+				}
+				gitProbeDir = filepath.Join(`\\wsl.localhost\`+distro, filepath.FromSlash(strings.TrimLeft(mapped.workspace, "/")))
+			case mapped.wslDistro == "":
+				gitProbeDir = mapped.workspace
+			}
+		} else if projInWSL {
+			gitProbeDir = ""
 		}
 
 		txRoot := filepath.Join(projectsDir, slug, "agent-transcripts")
@@ -74,7 +88,7 @@ func CollectCursor(projectsDir, workspaceStorageDir string, cursors *CursorState
 			}
 
 			trailing := allowTrailingFinal || time.Since(info.ModTime()) > 5*time.Second
-			parsed, maxSeq, err := parseCursorTranscript(txFile, sid, workspace, prev.LastTurnSeq, info.ModTime(), trailing, gitCache)
+			parsed, maxSeq, err := parseCursorTranscript(txFile, sid, workspace, gitProbeDir, prev.LastTurnSeq, info.ModTime(), trailing, gitCache)
 			if err != nil {
 				continue
 			}
@@ -89,8 +103,13 @@ func CollectCursor(projectsDir, workspaceStorageDir string, cursors *CursorState
 	return turns, updates, nil
 }
 
-func loadCursorWorkspaceMap(workspaceStorageDir string) map[string]string {
-	out := make(map[string]string)
+type cursorWorkspaceMeta struct {
+	workspace string
+	wslDistro string
+}
+
+func loadCursorWorkspaceMap(workspaceStorageDir string) map[string]cursorWorkspaceMeta {
+	out := make(map[string]cursorWorkspaceMeta)
 	workspaceStorageDir = strings.TrimSpace(workspaceStorageDir)
 	if workspaceStorageDir == "" {
 		return out
@@ -113,13 +132,16 @@ func loadCursorWorkspaceMap(workspaceStorageDir string) map[string]string {
 		if json.Unmarshal(raw, &meta) != nil || meta.Folder == "" {
 			continue
 		}
-		localPath := FileURIToPath(meta.Folder)
-		if localPath == "" {
+		if localPath := FileURIToPath(meta.Folder); localPath != "" {
+			if slug := normalizeCursorSlug(localPath); slug != "" {
+				out[strings.ToLower(slug)] = cursorWorkspaceMeta{workspace: localPath}
+			}
 			continue
 		}
-		slug := normalizeCursorSlug(localPath)
-		if slug != "" {
-			out[strings.ToLower(slug)] = localPath
+		if distro, linuxPath, ok := ParseWSLRemoteURI(meta.Folder); ok {
+			if slug := normalizeCursorSlug(linuxPath); slug != "" {
+				out[strings.ToLower(slug)] = cursorWorkspaceMeta{workspace: linuxPath, wslDistro: distro}
+			}
 		}
 	}
 	return out
@@ -145,7 +167,7 @@ func normalizeCursorSlug(localPath string) string {
 	return b.String()
 }
 
-func parseCursorTranscript(path, sessionID, workspace string, lastTurnSeq int64, fileMtime time.Time, allowTrailing bool, gitCache map[string]gitCacheEntry) ([]CollectedTurn, int64, error) {
+func parseCursorTranscript(path, sessionID, workspace, gitProbeDir string, lastTurnSeq int64, fileMtime time.Time, allowTrailing bool, gitCache map[string]gitCacheEntry) ([]CollectedTurn, int64, error) {
 	var out []CollectedTurn
 	var turnSeq int64
 	var pendingUser string
@@ -153,7 +175,7 @@ func parseCursorTranscript(path, sessionID, workspace string, lastTurnSeq int64,
 	var bestWasPureText bool
 	var lastAnyAssistant string
 
-	branch, changedFiles := cachedGitContext(gitCache, workspace)
+	branch, changedFiles := cachedGitContext(gitCache, gitProbeDir)
 
 	flush := func() {
 		ans := bestAssistant

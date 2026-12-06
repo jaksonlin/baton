@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Baton · 跨设备连续认知控制台</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot" id="sync-dot"></span>
+      <strong>Baton</strong>
+      <span class="badge" id="sync-status-text">检查中...</span>
+      <span class="badge muted" id="wsl-badge" hidden></span>
+    </div>
+    <nav class="tabs" id="nav-tabs">
+      <button data-page="overview" class="active">概览</button>
+      <button data-page="task">任务时间线</button>
+      <button data-page="memories">记忆与纠偏</button>
+      <button data-page="devices">设备与接入</button>
+    </nav>
+    <div class="actions">
+      <button id="btn-sync" class="btn primary">立即同步</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <section id="page-overview" class="page active">
+      <div class="section-head">
+        <h2>名下设备</h2>
+      </div>
+      <div id="devices-grid" class="cards-grid"></div>
+
+      <div class="section-head">
+        <h2>跨设备任务线</h2>
+        <select id="task-filter">
+          <option value="all">全部状态</option>
+          <option value="active">Active</option>
+          <option value="blocked">Blocked</option>
+          <option value="paused">Paused</option>
+          <option value="done">Done</option>
+          <option value="archived">Archived</option>
+        </select>
+      </div>
+      <div id="tasks-list" class="stack"></div>
+    </section>
+
+    <section id="page-task" class="page">
+      <div id="task-detail-root" class="stack">
+        <div class="card muted">请从「概览」选择一条任务，或从左侧下拉选择。</div>
+      </div>
+    </section>
+
+    <section id="page-memories" class="page">
+      <div class="section-head">
+        <h2>记忆与事后纠偏</h2>
+        <div class="row">
+          <select id="mem-status">
+            <option value="active">生效中 (active)</option>
+            <option value="superseded">已被替代 (superseded)</option>
+            <option value="retracted">已撤回 (retracted)</option>
+            <option value="all">全部</option>
+          </select>
+          <input id="mem-query" type="search" placeholder="搜索关键词...">
+          <button id="mem-search-btn" class="btn">查询</button>
+        </div>
+      </div>
+
+      <form id="mem-add-form" class="card form-grid">
+        <strong>新增 / 纠偏记忆</strong>
+        <div class="row">
+          <select name="kind">
+            <option value="decision">decision (决策)</option>
+            <option value="preference">preference (偏好)</option>
+            <option value="pitfall">pitfall (踩坑)</option>
+            <option value="fact">fact (事实)</option>
+            <option value="environment">environment (环境)</option>
+          </select>
+          <input name="scope" value="global" placeholder="global 或 project:name">
+          <input name="supersedes_id" id="mem-supersedes-id" placeholder="可选: 替代旧记忆 ID">
+        </div>
+        <textarea name="content" rows="2" placeholder="输入清晰结论或偏好..." required></textarea>
+        <div class="row end">
+          <button type="button" id="mem-clear-sup" class="btn" hidden>取消替代</button>
+          <button type="submit" class="btn primary">保存记忆</button>
+        </div>
+      </form>
+
+      <div id="memories-list" class="stack"></div>
+    </section>
+
+    <section id="page-devices" class="page">
+      <div class="section-head">
+        <h2>设备与接入配置</h2>
+      </div>
+
+      <form id="dev-create-form" class="card form-grid">
+        <strong>签发新设备 Token</strong>
+        <div class="row">
+          <input name="id" placeholder="设备 slug (如 home-mac)" required>
+          <input name="name" placeholder="设备名称 (如 家里 MacBook)">
+          <select name="os">
+            <option value="windows">windows</option>
+            <option value="darwin">darwin</option>
+            <option value="linux">linux</option>
+          </select>
+          <select name="default_client">
+            <option value="mixed">mixed</option>
+            <option value="antigravity">antigravity</option>
+            <option value="cursor">cursor</option>
+          </select>
+          <button type="submit" class="btn primary">生成 Token</button>
+        </div>
+      </form>
+
+      <div id="dev-snippet-box" class="card stack" hidden>
+        <strong>请立即保存（Token 明文仅展示一次）</strong>
+        <label>~/.baton/config.toml</label>
+        <pre id="snippet-toml"></pre>
+      </div>
+
+      <div class="card stack">
+        <strong>Antigravity / Cursor MCP 接入片段</strong>
+        <label>方式 A：直连本机常驻 Baton 后台（推荐，支持 WSL / 多窗口共享）</label>
+        <pre id="snippet-mcp-http"></pre>
+        <label>方式 B：传统 stdio（启动时自动静默唤醒 Baton 后台）</label>
+        <pre id="snippet-mcp-stdio"></pre>
+      </div>
+
+      <div id="devices-manage-list" class="stack"></div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

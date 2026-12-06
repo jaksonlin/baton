@@ -192,6 +192,40 @@ func TestEncryptedRPCEndToEndAndWirePrivacy(t *testing.T) {
 	if _, err := clientB.Forget(ctx, ForgetRequest{TargetType: "task", ID: cpRes.Task.ID}); err != nil {
 		t.Fatalf("Forget task failed: %v", err)
 	}
+
+	// Verify UI management ops (overview, task.update, memory.list, memory.restore, device.create/revoke).
+	ov, err := clientB.Overview(ctx)
+	if err != nil || len(ov.Devices) < 2 || len(ov.Tasks) < 1 {
+		t.Fatalf("Overview failed: %+v err=%v", ov, err)
+	}
+	updTask, err := clientB.UpdateTask(ctx, TaskUpdateRequest{
+		ID:        cpRes.Task.ID,
+		Status:    "paused",
+		NextSteps: &[]string{"Resume tomorrow"},
+	})
+	if err != nil || updTask.Task.Status != "paused" || len(updTask.Task.NextSteps) != 1 {
+		t.Fatalf("UpdateTask failed: %+v err=%v", updTask, err)
+	}
+	allMems, err := clientB.ListMemories(ctx, MemoryListRequest{Status: "all"})
+	if err != nil || len(allMems.Memories) != 2 {
+		t.Fatalf("ListMemories(all) failed: %+v err=%v", allMems, err)
+	}
+	restored, err := clientB.RestoreMemory(ctx, mem1.Memory.ID)
+	if err != nil || restored.Memory.Status != "active" {
+		t.Fatalf("RestoreMemory failed: %+v err=%v", restored, err)
+	}
+	recalledRestored, err := clientB.Recall(ctx, RecallQueryRequest{Query: "OLD_POSTGRES_789", EntityType: "memory"})
+	if err != nil || len(recalledRestored.Hits) != 1 {
+		t.Fatalf("expected restored memory in recall, got %+v err=%v", recalledRestored, err)
+	}
+	createdDev, err := clientB.CreateDevice(ctx, DeviceCreateRequest{ID: "ssh-linux", Name: "SSH Box", OS: "linux", DefaultClient: "cursor"})
+	if err != nil || !strings.HasPrefix(createdDev.Token, "bt_dev_") {
+		t.Fatalf("CreateDevice failed: %+v err=%v", createdDev, err)
+	}
+	if _, err := clientB.RevokeDevice(ctx, "ssh-linux"); err != nil {
+		t.Fatalf("RevokeDevice failed: %v", err)
+	}
+
 	if err := st.RevokeDevice(ctx, "home-mac"); err != nil {
 		t.Fatal(err)
 	}

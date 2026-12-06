@@ -15,6 +15,12 @@ const (
 	OpCheckpointAdd  = "checkpoint.add"
 	OpMemoryRemember = "memory.remember"
 	OpForget         = "forget"
+	OpOverviewGet    = "overview.get"
+	OpTaskUpdate     = "task.update"
+	OpMemoryList     = "memory.list"
+	OpMemoryRestore  = "memory.restore"
+	OpDeviceCreate   = "device.create"
+	OpDeviceRevoke   = "device.revoke"
 )
 
 // SyncTurnInput carries one sanitized local IDE turn to the server.
@@ -113,5 +119,74 @@ type ForgetRequest struct {
 }
 
 type ForgetResponse struct {
+	Status string `json:"status"`
+}
+
+// DeviceView exposes safe device metadata without token hashes.
+type DeviceView struct {
+	ID            string     `json:"id"`
+	Name          string     `json:"name"`
+	OS            string     `json:"os"`
+	DefaultClient string     `json:"default_client"`
+	LastSeenAt    *time.Time `json:"last_seen_at,omitempty"`
+	LastWorkspace string     `json:"last_workspace"`
+	RevokedAt     *time.Time `json:"revoked_at,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+}
+
+type OverviewGetResponse struct {
+	Devices []DeviceView  `json:"devices"`
+	Tasks   []domain.Task `json:"tasks"`
+}
+
+type TaskUpdateRequest struct {
+	ID           string    `json:"id"`
+	Title        string    `json:"title,omitempty"`
+	Project      string    `json:"project,omitempty"`
+	Status       string    `json:"status,omitempty"`
+	Goal         string    `json:"goal,omitempty"`
+	CurrentState string    `json:"current_state,omitempty"`
+	NextSteps    *[]string `json:"next_steps,omitempty"`
+}
+
+type TaskUpdateResponse struct {
+	Task domain.Task `json:"task"`
+}
+
+type MemoryListRequest struct {
+	Status string `json:"status,omitempty"`
+	Query  string `json:"query,omitempty"`
+	Limit  int    `json:"limit,omitempty"`
+}
+
+type MemoryListResponse struct {
+	Memories []domain.Memory `json:"memories"`
+}
+
+type MemoryRestoreRequest struct {
+	ID string `json:"id"`
+}
+
+type MemoryRestoreResponse struct {
+	Memory domain.Memory `json:"memory"`
+}
+
+type DeviceCreateRequest struct {
+	ID            string `json:"id"`
+	Name          string `json:"name,omitempty"`
+	OS            string `json:"os,omitempty"`
+	DefaultClient string `json:"default_client,omitempty"`
+}
+
+type DeviceCreateResponse struct {
+	Device DeviceView `json:"device"`
+	Token  string     `json:"token"`
+}
+
+type DeviceRevokeRequest struct {
+	ID string `json:"id"`
+}
+
+type DeviceRevokeResponse struct {
 	Status string `json:"status"`
 }

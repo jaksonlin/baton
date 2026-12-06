@@ -1,9 +1,10 @@
-// Command baton is the single-binary entrypoint for Baton:
+// Command baton is the single-binary CLI entrypoint for Baton:
 //
 //	baton serve     Run encrypted RPC server + SQLite store + async digest worker
+//	baton daemon    Run unified local client (background sync + 127.0.0.1 UI + /mcp)
 //	baton sync      Run background IDE watcher (Antigravity / Cursor) & briefing sync
-//	baton mcp       Run local stdio MCP server over encrypted RPC
-//	baton ui        Run local 127.0.0.1 management UI over encrypted RPC
+//	baton mcp       Run local stdio MCP server over encrypted RPC (auto-wakes daemon)
+//	baton ui        Open or serve local 127.0.0.1 management UI over encrypted RPC
 //	baton token     Manage per-device tokens (create | list | revoke)
 //	baton backup    Create an online SQLite backup
 //	baton version   Print version information
@@ -42,6 +43,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return 0
 	case "serve":
 		err = runServe(ctx, args[1:], stdout, stderr)
+	case "daemon":
+		err = runDaemon(ctx, args[1:], stdout, stderr)
 	case "sync":
 		err = runSync(ctx, args[1:], stdout, stderr)
 	case "mcp":
@@ -49,8 +52,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	case "token":
 		err = runToken(ctx, args[1:], stdout, stderr)
 	case "ui":
-		fmt.Fprintln(stderr, "baton ui: not yet implemented (planned for M2 — see DESIGN.md)")
-		return 2
+		err = runUI(ctx, args[1:], stdout, stderr)
 	case "backup":
 		fmt.Fprintln(stderr, "baton backup: not yet implemented (planned for M3 — see DESIGN.md)")
 		return 2
@@ -75,10 +77,11 @@ Usage:
 
 Commands:
   serve     Start cloud encrypted RPC server + async digest worker
+  daemon    Start unified local client (sync + Web UI + /mcp + /health)
   sync      Start local background watcher + briefing sync
   mcp       Start local stdio MCP server for Antigravity / Cursor
+  ui        Open or start local 127.0.0.1 console over encrypted RPC
   token     Manage per-device access tokens (create | list | revoke)
-  ui        Start local 127.0.0.1 console over encrypted RPC (M2)
   backup    Create an online SQLite backup (M3)
   version   Print version`)
 }

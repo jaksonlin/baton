@@ -48,7 +48,7 @@ func TestTokenCLILifecycle(t *testing.T) {
 		t.Fatalf("unexpected version output: code=%d out=%s", code, out.String())
 	}
 	errBuf.Reset()
-	if code := run(ctx, []string{"ui"}, nil, &out, &errBuf); code != 2 {
-		t.Fatalf("expected exit 2 for unimplemented ui, got %d", code)
+	if code := run(ctx, []string{"backup"}, nil, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 for unimplemented backup, got %d", code)
 	}
 }

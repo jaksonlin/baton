@@ -80,7 +80,12 @@ func (s *Server) handleLine(ctx context.Context, line []byte, w io.Writer) {
 		})
 		return
 	}
+	if resp := s.processRequest(ctx, req); resp != nil {
+		s.writeResp(w, *resp)
+	}
+}
 
+func (s *Server) processRequest(ctx context.Context, req rpcRequest) *rpcResponse {
 	isNotification := len(req.ID) == 0 || string(req.ID) == "null"
 
 	switch req.Method {
@@ -93,7 +98,7 @@ func (s *Server) handleLine(ctx context.Context, line []byte, w io.Writer) {
 		if proto == "" {
 			proto = "2024-11-05"
 		}
-		s.writeResp(w, rpcResponse{
+		return &rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result: map[string]any{
@@ -101,50 +106,50 @@ func (s *Server) handleLine(ctx context.Context, line []byte, w io.Writer) {
 				"capabilities":    map[string]any{"tools": map[string]any{}},
 				"serverInfo":      map[string]string{"name": "baton", "version": s.version},
 			},
-		})
+		}
 	case "notifications/initialized", "initialized":
 		if !isNotification {
-			s.writeResp(w, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}})
+			return &rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}
 		}
+		return nil
 	case "ping":
-		s.writeResp(w, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}})
+		return &rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}
 	case "tools/list":
-		s.writeResp(w, rpcResponse{
+		return &rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result:  map[string]any{"tools": toolDefinitions()},
-		})
+		}
 	case "tools/call":
 		var params struct {
 			Name      string          `json:"name"`
 			Arguments json.RawMessage `json:"arguments"`
 		}
 		if err := json.Unmarshal(req.Params, &params); err != nil {
-			s.writeResp(w, rpcResponse{
+			return &rpcResponse{
 				JSONRPC: "2.0",
 				ID:      req.ID,
 				Error:   &rpcError{Code: -32602, Message: "invalid params: " + err.Error()},
-			})
-			return
+			}
 		}
 		text, isErr := s.callTool(ctx, params.Name, params.Arguments)
-		s.writeResp(w, rpcResponse{
+		return &rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result: map[string]any{
 				"content": []map[string]string{{"type": "text", "text": text}},
 				"isError": isErr,
 			},
-		})
+		}
 	default:
 		if isNotification {
-			return
+			return nil
 		}
-		s.writeResp(w, rpcResponse{
+		return &rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Error:   &rpcError{Code: -32601, Message: "method not found: " + req.Method},
-		})
+		}
 	}
 }
 

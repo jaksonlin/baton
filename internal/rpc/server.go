@@ -112,6 +112,24 @@ func (s *Server) dispatch(ctx context.Context, req crypto.RequestPayload) crypto
 	case OpForget:
 		_ = s.store.TouchDevice(ctx, dev.ID, "", s.now())
 		data, opErr = s.opForget(ctx, req.Body)
+	case OpOverviewGet:
+		_ = s.store.TouchDevice(ctx, dev.ID, "", s.now())
+		data, opErr = s.opOverviewGet(ctx)
+	case OpTaskUpdate:
+		_ = s.store.TouchDevice(ctx, dev.ID, "", s.now())
+		data, opErr = s.opTaskUpdate(ctx, req.Body)
+	case OpMemoryList:
+		_ = s.store.TouchDevice(ctx, dev.ID, "", s.now())
+		data, opErr = s.opMemoryList(ctx, req.Body)
+	case OpMemoryRestore:
+		_ = s.store.TouchDevice(ctx, dev.ID, "", s.now())
+		data, opErr = s.opMemoryRestore(ctx, req.Body)
+	case OpDeviceCreate:
+		_ = s.store.TouchDevice(ctx, dev.ID, "", s.now())
+		data, opErr = s.opDeviceCreate(ctx, req.Body)
+	case OpDeviceRevoke:
+		_ = s.store.TouchDevice(ctx, dev.ID, "", s.now())
+		data, opErr = s.opDeviceRevoke(ctx, req.Body)
 	default:
 		return crypto.ResponsePayload{OK: false, Error: fmt.Sprintf("unknown op %q", req.Op)}
 	}
@@ -335,6 +353,117 @@ func (s *Server) opForget(ctx context.Context, body json.RawMessage) (ForgetResp
 		return ForgetResponse{Status: "retracted"}, nil
 	default:
 		return ForgetResponse{}, fmt.Errorf("unsupported target_type %q", in.TargetType)
+	}
+}
+
+func (s *Server) opOverviewGet(ctx context.Context) (OverviewGetResponse, error) {
+	devs, err := s.store.ListDevices(ctx)
+	if err != nil {
+		return OverviewGetResponse{}, err
+	}
+	views := make([]DeviceView, 0, len(devs))
+	for _, d := range devs {
+		views = append(views, toDeviceView(d))
+	}
+	tasks, err := s.store.ListTasks(ctx, nil, 50)
+	if err != nil {
+		return OverviewGetResponse{}, err
+	}
+	return OverviewGetResponse{Devices: views, Tasks: tasks}, nil
+}
+
+func (s *Server) opTaskUpdate(ctx context.Context, body json.RawMessage) (TaskUpdateResponse, error) {
+	var in TaskUpdateRequest
+	if err := decodeBody(body, &in); err != nil {
+		return TaskUpdateResponse{}, err
+	}
+	task, err := s.store.GetTask(ctx, in.ID)
+	if err != nil {
+		return TaskUpdateResponse{}, err
+	}
+	if v := strings.TrimSpace(in.Title); v != "" {
+		task.Title = v
+	}
+	if v := strings.TrimSpace(in.Project); v != "" {
+		task.Project = v
+	}
+	if v := strings.TrimSpace(in.Status); v != "" {
+		task.Status = domain.TaskStatus(v)
+	}
+	if v := strings.TrimSpace(in.Goal); v != "" {
+		task.Goal = v
+	}
+	if v := strings.TrimSpace(in.CurrentState); v != "" {
+		task.CurrentState = v
+	}
+	if in.NextSteps != nil {
+		task.NextSteps = *in.NextSteps
+	}
+	task.UpdatedAt = s.now()
+	saved, err := s.store.UpsertTask(ctx, task)
+	if err != nil {
+		return TaskUpdateResponse{}, err
+	}
+	return TaskUpdateResponse{Task: saved}, nil
+}
+
+func (s *Server) opMemoryList(ctx context.Context, body json.RawMessage) (MemoryListResponse, error) {
+	var in MemoryListRequest
+	if err := decodeBody(body, &in); err != nil {
+		return MemoryListResponse{}, err
+	}
+	mems, err := s.store.ListMemories(ctx, in.Status, in.Query, in.Limit)
+	if err != nil {
+		return MemoryListResponse{}, err
+	}
+	return MemoryListResponse{Memories: mems}, nil
+}
+
+func (s *Server) opMemoryRestore(ctx context.Context, body json.RawMessage) (MemoryRestoreResponse, error) {
+	var in MemoryRestoreRequest
+	if err := decodeBody(body, &in); err != nil {
+		return MemoryRestoreResponse{}, err
+	}
+	m, err := s.store.RestoreMemory(ctx, in.ID, s.now())
+	if err != nil {
+		return MemoryRestoreResponse{}, err
+	}
+	return MemoryRestoreResponse{Memory: m}, nil
+}
+
+func (s *Server) opDeviceCreate(ctx context.Context, body json.RawMessage) (DeviceCreateResponse, error) {
+	var in DeviceCreateRequest
+	if err := decodeBody(body, &in); err != nil {
+		return DeviceCreateResponse{}, err
+	}
+	dev, tok, err := s.store.CreateDeviceToken(ctx, in.ID, in.Name, in.OS, in.DefaultClient)
+	if err != nil {
+		return DeviceCreateResponse{}, err
+	}
+	return DeviceCreateResponse{Device: toDeviceView(dev), Token: tok}, nil
+}
+
+func (s *Server) opDeviceRevoke(ctx context.Context, body json.RawMessage) (DeviceRevokeResponse, error) {
+	var in DeviceRevokeRequest
+	if err := decodeBody(body, &in); err != nil {
+		return DeviceRevokeResponse{}, err
+	}
+	if err := s.store.RevokeDevice(ctx, in.ID); err != nil {
+		return DeviceRevokeResponse{}, err
+	}
+	return DeviceRevokeResponse{Status: "revoked"}, nil
+}
+
+func toDeviceView(d domain.Device) DeviceView {
+	return DeviceView{
+		ID:            d.ID,
+		Name:          d.Name,
+		OS:            d.OS,
+		DefaultClient: d.DefaultClient,
+		LastSeenAt:    d.LastSeenAt,
+		LastWorkspace: d.LastWorkspace,
+		RevokedAt:     d.RevokedAt,
+		CreatedAt:     d.CreatedAt,
 	}
 }
 
