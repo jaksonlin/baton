@@ -1,0 +1,250 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"runtime"
+	"strings"
+	"time"
+
+	"baton/internal/config"
+	"baton/internal/crypto"
+	"baton/internal/digest"
+	"baton/internal/mcp"
+	"baton/internal/rpc"
+	"baton/internal/store"
+	"baton/internal/syncer"
+)
+
+func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	listenAddr := fs.String("listen", envOr("BATON_LISTEN", ":8080"), "HTTP listen address")
+	dbPath := fs.String("db", envOr("BATON_DB", "./baton.db"), "SQLite database path")
+	keyPath := fs.String("key", envOr("BATON_KEY", "./server.key"), "X25519 private key path")
+	llmBase := fs.String("llm-base-url", envOr("BATON_LLM_BASE_URL", "https://api.openai.com/v1"), "OpenAI-compatible base URL")
+	llmKey := fs.String("llm-api-key", os.Getenv("BATON_LLM_API_KEY"), "Optional LLM API key for async digest")
+	llmModel := fs.String("llm-model", envOr("BATON_LLM_MODEL", "gpt-4o-mini"), "Model name for async digest")
+	debounceStr := fs.String("digest-debounce", envOr("BATON_DIGEST_DEBOUNCE", "60s"), "Idle debounce duration per session")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	debounce, err := time.ParseDuration(*debounceStr)
+	if err != nil || debounce <= 0 {
+		debounce = 60 * time.Second
+	}
+
+	priv, err := crypto.LoadOrCreateServerKey(*keyPath)
+	if err != nil {
+		return err
+	}
+	st, err := store.Open(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	logger := log.New(stderr, "", log.LstdFlags)
+	worker := digest.NewWorker(st, digest.Config{
+		BaseURL:  *llmBase,
+		APIKey:   *llmKey,
+		Model:    *llmModel,
+		Debounce: debounce,
+		Logger:   logger,
+	})
+	worker.Start(ctx)
+	defer worker.Stop()
+
+	rpcSrv := rpc.NewServer(st, priv, nil, worker)
+	ln, err := net.Listen("tcp", *listenAddr)
+	if err != nil {
+		return err
+	}
+
+	llmState := "disabled (FTS5-only fallback)"
+	if strings.TrimSpace(*llmKey) != "" {
+		llmState = "enabled (" + *llmModel + ")"
+	}
+	fmt.Fprintf(stdout, "baton serve listening on %s\n", ln.Addr().String())
+	fmt.Fprintf(stdout, "server_pubkey=%s\n", crypto.EncodePublicKey(priv.PublicKey()))
+	fmt.Fprintf(stdout, "db=%s digest_llm=%s\n", *dbPath, llmState)
+
+	httpSrv := &http.Server{
+		Handler:           rpcSrv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(shutdownCtx)
+	}()
+
+	err = httpSrv.Serve(ln)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+func runSync(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("sync", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	cfgPath := fs.String("config", config.DefaultConfigPath(), "Client config TOML path")
+	once := fs.Bool("once", false, "Run a single sync pass and exit")
+	intervalFlag := fs.String("interval", "", "Override sync_interval from config")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	cfg, err := config.LoadClientConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(*intervalFlag) != "" {
+		cfg.SyncInterval = *intervalFlag
+	}
+
+	client, err := rpc.NewClient(cfg.ServerURL, cfg.ServerPubKey, cfg.DeviceToken, nil)
+	if err != nil {
+		return err
+	}
+	logger := log.New(stderr, "", log.LstdFlags)
+	s := syncer.NewSyncer(cfg, client, logger)
+
+	if *once {
+		stats, err := s.SyncOnce(ctx, true)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "collected=%d inserted=%d skipped=%d briefing_bytes=%d\n",
+			stats.Collected, stats.Inserted, stats.Skipped, stats.BriefingBytes)
+		return nil
+	}
+	return s.Run(ctx, cfg.ParseSyncInterval())
+}
+
+func runMCP(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	cfgPath := fs.String("config", config.DefaultConfigPath(), "Client config TOML path")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	cfg, err := config.LoadClientConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	client, err := rpc.NewClient(cfg.ServerURL, cfg.ServerPubKey, cfg.DeviceToken, nil)
+	if err != nil {
+		return err
+	}
+	return mcp.NewServer(client, version).Serve(ctx, stdin, stdout)
+}
+
+func runToken(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 {
+		return fmt.Errorf("usage: baton token <create|list|revoke> [flags]")
+	}
+	sub := args[0]
+	rest := args[1:]
+
+	switch sub {
+	case "create":
+		fs := flag.NewFlagSet("token create", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		dbPath := fs.String("db", envOr("BATON_DB", "./baton.db"), "SQLite database path")
+		id := fs.String("id", "", "Unique device slug (e.g. office-win, home-mac)")
+		name := fs.String("name", "", "Human-readable device name")
+		osName := fs.String("os", runtime.GOOS, "Device OS (windows/darwin/linux)")
+		clientName := fs.String("client", "mixed", "Default IDE client (antigravity/cursor/mixed)")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		st, err := store.Open(*dbPath)
+		if err != nil {
+			return err
+		}
+		defer st.Close()
+		dev, rawTok, err := st.CreateDeviceToken(ctx, *id, *name, *osName, *clientName)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "device_id=%s\ntoken=%s\n", dev.ID, rawTok)
+		return nil
+
+	case "list":
+		fs := flag.NewFlagSet("token list", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		dbPath := fs.String("db", envOr("BATON_DB", "./baton.db"), "SQLite database path")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		st, err := store.Open(*dbPath)
+		if err != nil {
+			return err
+		}
+		defer st.Close()
+		devices, err := st.ListDevices(ctx)
+		if err != nil {
+			return err
+		}
+		for _, d := range devices {
+			status := "active"
+			if d.IsRevoked() {
+				status = "revoked"
+			}
+			lastSeen := "-"
+			if d.LastSeenAt != nil {
+				lastSeen = d.LastSeenAt.Format(time.RFC3339)
+			}
+			fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\t%s\t%s\n",
+				d.ID, d.Name, d.OS, status, lastSeen, d.LastWorkspace)
+		}
+		return nil
+
+	case "revoke":
+		fs := flag.NewFlagSet("token revoke", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		dbPath := fs.String("db", envOr("BATON_DB", "./baton.db"), "SQLite database path")
+		id := fs.String("id", "", "Device slug to revoke")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		if strings.TrimSpace(*id) == "" {
+			return fmt.Errorf("--id is required")
+		}
+		st, err := store.Open(*dbPath)
+		if err != nil {
+			return err
+		}
+		defer st.Close()
+		if err := st.RevokeDevice(ctx, *id); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "revoked device %s\n", *id)
+		return nil
+
+	default:
+		return fmt.Errorf("unknown token subcommand %q (expected create, list, or revoke)", sub)
+	}
+}
+
+func envOr(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}

@@ -181,3 +181,29 @@ func TestMemoryValidateErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestNewULID(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	t1 := t0.Add(5 * time.Millisecond)
+
+	u1 := NewULIDAt(t0)
+	u2 := NewULIDAt(t1)
+	if len(u1) != 26 || len(u2) != 26 {
+		t.Fatalf("unexpected ULID lengths: %d, %d", len(u1), len(u2))
+	}
+	if u1 == u2 {
+		t.Fatalf("expected distinct ULIDs, got %q", u1)
+	}
+	if !(u1 < u2) {
+		t.Fatalf("expected chronological ordering %q < %q", u1, u2)
+	}
+	for _, ch := range u1 {
+		if ch < '0' || (ch > '9' && ch < 'A') || ch > 'Z' || ch == 'I' || ch == 'L' || ch == 'O' || ch == 'U' {
+			t.Fatalf("invalid Crockford Base32 rune %q in %q", ch, u1)
+		}
+	}
+	if uNow := NewULID(); len(uNow) != 26 {
+		t.Fatalf("expected 26-char ULID, got %q", uNow)
+	}
+}
