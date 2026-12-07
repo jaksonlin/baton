@@ -1,6 +1,8 @@
 package rpc
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +17,8 @@ const (
 	OpUpdateCheck = "update.check"
 	OpUpdateChunk = "update.chunk"
 
+	// DefaultUpdateChunkBytes sets the client preferred chunk size (256 KiB raw; ~70-100 KiB gzipped).
+	DefaultUpdateChunkBytes = 256 << 10
 	// MaxUpdateChunkBytes caps raw payload bytes per encrypted chunk RPC (~1.78 MiB outer envelope).
 	MaxUpdateChunkBytes = 1 << 20
 )
@@ -49,19 +53,22 @@ type UpdateCheckResponse struct {
 
 // UpdateChunkRequest asks for a bounded byte range of a signed release target.
 type UpdateChunkRequest struct {
-	Target string `json:"target"`
-	Offset int64  `json:"offset"`
-	Limit  int    `json:"limit,omitempty"`
+	Target     string `json:"target"`
+	Offset     int64  `json:"offset"`
+	Limit      int    `json:"limit,omitempty"`
+	AcceptGzip bool   `json:"accept_gzip,omitempty"`
 }
 
 // UpdateChunkResponse returns one encrypted chunk plus total expected size and SHA-256.
 type UpdateChunkResponse struct {
-	Target string `json:"target"`
-	Offset int64  `json:"offset"`
-	Size   int64  `json:"size"`
-	SHA256 string `json:"sha256"`
-	EOF    bool   `json:"eof"`
-	Data   []byte `json:"data"`
+	Target   string `json:"target"`
+	Offset   int64  `json:"offset"`
+	Size     int64  `json:"size"`
+	SHA256   string `json:"sha256"`
+	EOF      bool   `json:"eof"`
+	RawLen   int    `json:"raw_len,omitempty"`
+	Encoding string `json:"encoding,omitempty"`
+	Data     []byte `json:"data"`
 }
 
 // SetReleasesDir configures the directory containing manifest.json and release binaries.
@@ -198,14 +205,41 @@ func (s *Server) opUpdateChunk(body json.RawMessage) (UpdateChunkResponse, error
 		return UpdateChunkResponse{}, fmt.Errorf("unexpected EOF reading %s at %d", art.Filename, in.Offset)
 	}
 	buf = buf[:n]
+	rawLen := n
+	outData := buf
+	encoding := ""
+	if in.AcceptGzip && rawLen > 0 {
+		if gz, gzErr := compressGzip(buf); gzErr == nil && len(gz) < rawLen {
+			outData = gz
+			encoding = "gzip"
+		}
+	}
 	return UpdateChunkResponse{
-		Target: art.Target,
-		Offset: in.Offset,
-		Size:   art.Size,
-		SHA256: art.SHA256,
-		EOF:    in.Offset+int64(n) >= art.Size,
-		Data:   buf,
+		Target:   art.Target,
+		Offset:   in.Offset,
+		Size:     art.Size,
+		SHA256:   art.SHA256,
+		EOF:      in.Offset+int64(rawLen) >= art.Size,
+		RawLen:   rawLen,
+		Encoding: encoding,
+		Data:     outData,
 	}, nil
+}
+
+func compressGzip(src []byte) ([]byte, error) {
+	var cb bytes.Buffer
+	gw, err := gzip.NewWriterLevel(&cb, gzip.BestSpeed)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := gw.Write(src); err != nil {
+		_ = gw.Close()
+		return nil, err
+	}
+	if err := gw.Close(); err != nil {
+		return nil, err
+	}
+	return cb.Bytes(), nil
 }
 
 // CheckUpdate queries the paired Baton server manifest over read-only encrypted RPC.

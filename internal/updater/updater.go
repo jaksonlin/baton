@@ -1,10 +1,13 @@
 package updater
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -142,23 +145,28 @@ func DownloadToTemp(
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		chunk, err := backend.FetchUpdateChunk(ctx, rpc.UpdateChunkRequest{
-			Target: art.Target,
-			Offset: offset,
-			Limit:  rpc.MaxUpdateChunkBytes,
-		})
+		chunk, err := fetchChunkWithRetry(ctx, backend, rpc.UpdateChunkRequest{
+			Target:     art.Target,
+			Offset:     offset,
+			Limit:      rpc.DefaultUpdateChunkBytes,
+			AcceptGzip: true,
+		}, 4)
 		if err != nil {
 			return "", err
 		}
-		if len(chunk.Data) > 0 {
-			if offset+int64(len(chunk.Data)) > art.Size {
-				return "", fmt.Errorf("downloaded bytes (%d) exceed declared size (%d)", offset+int64(len(chunk.Data)), art.Size)
+		rawData, err := decodeChunkData(chunk)
+		if err != nil {
+			return "", err
+		}
+		if len(rawData) > 0 {
+			if offset+int64(len(rawData)) > art.Size {
+				return "", fmt.Errorf("downloaded bytes (%d) exceed declared size (%d)", offset+int64(len(rawData)), art.Size)
 			}
-			if _, err := f.Write(chunk.Data); err != nil {
+			if _, err := f.Write(rawData); err != nil {
 				return "", fmt.Errorf("write update chunk: %w", err)
 			}
-			_, _ = h.Write(chunk.Data)
-			offset += int64(len(chunk.Data))
+			_, _ = h.Write(rawData)
+			offset += int64(len(rawData))
 			if onProgress != nil {
 				onProgress(offset, art.Size)
 			}
@@ -190,6 +198,62 @@ func DownloadToTemp(
 	}
 	success = true
 	return tmpPath, nil
+}
+
+func fetchChunkWithRetry(ctx context.Context, backend rpc.Backend, req rpc.UpdateChunkRequest, maxAttempts int) (rpc.UpdateChunkResponse, error) {
+	if maxAttempts <= 0 {
+		maxAttempts = 1
+	}
+	backoffs := []time.Duration{500 * time.Millisecond, 1500 * time.Millisecond, 3000 * time.Millisecond}
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		chunk, err := backend.FetchUpdateChunk(ctx, req)
+		if err == nil {
+			return chunk, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil || errors.Is(err, rpc.ErrReadOnlyClient) || attempt == maxAttempts-1 {
+			break
+		}
+		wait := backoffs[len(backoffs)-1]
+		if attempt < len(backoffs) {
+			wait = backoffs[attempt]
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return rpc.UpdateChunkResponse{}, ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return rpc.UpdateChunkResponse{}, lastErr
+}
+
+func decodeChunkData(chunk rpc.UpdateChunkResponse) ([]byte, error) {
+	switch strings.ToLower(strings.TrimSpace(chunk.Encoding)) {
+	case "":
+		return chunk.Data, nil
+	case "gzip":
+		gr, err := gzip.NewReader(bytes.NewReader(chunk.Data))
+		if err != nil {
+			return nil, fmt.Errorf("open gzip update chunk: %w", err)
+		}
+		defer gr.Close()
+		raw, err := io.ReadAll(io.LimitReader(gr, int64(rpc.MaxUpdateChunkBytes)+1024))
+		if err != nil {
+			return nil, fmt.Errorf("decompress update chunk: %w", err)
+		}
+		if len(raw) > rpc.MaxUpdateChunkBytes {
+			return nil, fmt.Errorf("decompressed update chunk exceeds %d bytes", rpc.MaxUpdateChunkBytes)
+		}
+		if chunk.RawLen > 0 && len(raw) != chunk.RawLen {
+			return nil, fmt.Errorf("decompressed chunk size mismatch: got %d, want %d", len(raw), chunk.RawLen)
+		}
+		return raw, nil
+	default:
+		return nil, fmt.Errorf("unsupported update chunk encoding %q", chunk.Encoding)
+	}
 }
 
 // ReplaceBinary atomically swaps tmpPath into targetExePath, renaming aside running Windows binaries to .old.

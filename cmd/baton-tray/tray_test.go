@@ -10,6 +10,9 @@ import (
 
 func TestFormatTrayStatus(t *testing.T) {
 	t.Parallel()
+	if s := formatTrayStatus(web.SyncStatus{Updating: true, UpdateProgress: 42}); !strings.Contains(s, "42%") {
+		t.Fatalf("unexpected updating status: %s", s)
+	}
 	if s := formatTrayStatus(web.SyncStatus{Syncing: true}); !strings.Contains(s, "同步中") {
 		t.Fatalf("unexpected syncing status: %s", s)
 	}

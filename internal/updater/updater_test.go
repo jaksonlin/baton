@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"baton/internal/crypto"
@@ -80,6 +81,27 @@ func TestEndToEndMultiChunkEncryptedUpdateAndAntiLoop(t *testing.T) {
 
 	// Read-only clients MUST be allowed to check & download updates over encrypted RPC.
 	_, roClient := setupTestServerAndClient(t, relDir, true)
+	gzChunk, err := roClient.FetchUpdateChunk(ctx, rpc.UpdateChunkRequest{
+		Target:     target,
+		Offset:     0,
+		Limit:      rpc.DefaultUpdateChunkBytes,
+		AcceptGzip: true,
+	})
+	if err != nil || gzChunk.Encoding != "gzip" || gzChunk.RawLen != rpc.DefaultUpdateChunkBytes || len(gzChunk.Data) >= gzChunk.RawLen {
+		t.Fatalf("expected compressed gzip chunk smaller than %d bytes, got enc=%q raw=%d wire=%d err=%v",
+			rpc.DefaultUpdateChunkBytes, gzChunk.Encoding, gzChunk.RawLen, len(gzChunk.Data), err)
+	}
+	rawChunk, err := roClient.FetchUpdateChunk(ctx, rpc.UpdateChunkRequest{
+		Target:     target,
+		Offset:     0,
+		Limit:      rpc.DefaultUpdateChunkBytes,
+		AcceptGzip: false,
+	})
+	if err != nil || rawChunk.Encoding != "" || len(rawChunk.Data) != rpc.DefaultUpdateChunkBytes {
+		t.Fatalf("expected legacy raw chunk when AcceptGzip=false, got enc=%q len=%d err=%v",
+			rawChunk.Encoding, len(rawChunk.Data), err)
+	}
+
 	checkResp, err := roClient.CheckUpdate(ctx)
 	if err != nil {
 		t.Fatalf("CheckUpdate (readOnly=true): %v", err)
@@ -217,5 +239,51 @@ func TestUpdateRejectsCorruptSHAAndPathTraversal(t *testing.T) {
 	emptyResp, err := emptyClient.CheckUpdate(ctx)
 	if err != nil || emptyResp.Available {
 		t.Fatalf("expected clean empty update response, got resp=%+v err=%v", emptyResp, err)
+	}
+}
+
+type flakyChunkBackend struct {
+	rpc.Backend
+	failuresLeft atomic.Int32
+}
+
+func (f *flakyChunkBackend) FetchUpdateChunk(ctx context.Context, req rpc.UpdateChunkRequest) (rpc.UpdateChunkResponse, error) {
+	if req.Offset > 0 && f.failuresLeft.Add(-1) >= 0 {
+		return rpc.UpdateChunkResponse{}, context.DeadlineExceeded
+	}
+	return f.Backend.FetchUpdateChunk(ctx, req)
+}
+
+func TestDownloadRetriesTransientChunkFailure(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	relDir := t.TempDir()
+	// > 400 KiB spans multiple 256 KiB chunks so offset > 0 triggers flaky failures.
+	payload := bytes.Repeat([]byte("RETRY-CHUNK-PAYLOAD-0123456789ABCDEF"), 13000)
+	if err := os.WriteFile(filepath.Join(relDir, "baton-linux-amd64"), payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, err := GenerateManifest(relDir, "v-retry", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, client := setupTestServerAndClient(t, relDir, true)
+	fb := &flakyChunkBackend{Backend: client}
+	fb.failuresLeft.Store(2)
+
+	destDir := t.TempDir()
+	tmpPath, err := DownloadToTemp(ctx, fb, m.Artifacts["baton-linux-amd64"], destDir, nil)
+	if err != nil {
+		t.Fatalf("DownloadToTemp should succeed after transient chunk retries: %v", err)
+	}
+	defer os.Remove(tmpPath)
+
+	got, err := os.ReadFile(tmpPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("recovered payload mismatch: len=%d want=%d", len(got), len(payload))
 	}
 }

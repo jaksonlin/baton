@@ -51,7 +51,7 @@ func NewClient(serverURL, serverPubB64, deviceToken string, httpClient *http.Cli
 		return nil, fmt.Errorf("device_token is required")
 	}
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 30 * time.Second}
+		httpClient = &http.Client{Timeout: 90 * time.Second}
 	}
 	return &Client{
 		baseURL:     serverURL,
@@ -82,7 +82,7 @@ func callEncryptedRPC(
 	nowFn func() time.Time,
 ) error {
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 30 * time.Second}
+		httpClient = &http.Client{Timeout: 90 * time.Second}
 	}
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }

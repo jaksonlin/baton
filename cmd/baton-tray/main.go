@@ -137,6 +137,9 @@ func formatTrayStatus(st web.SyncStatus) string {
 	if st.Status == "unconfigured" {
 		return "状态: 待配对 (点击打开配对向导)"
 	}
+	if st.Updating {
+		return fmt.Sprintf("状态: 更新下载中 (%d%%)...", st.UpdateProgress)
+	}
 	if st.Syncing {
 		return "状态: 同步中..."
 	}
