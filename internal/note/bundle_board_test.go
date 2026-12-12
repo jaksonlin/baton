@@ -99,4 +99,33 @@ func TestSaveDraftsFromJSONAndBuildCopyBoard(t *testing.T) {
 	if !strings.Contains(html, `\u003c/script\u003e`) && !strings.Contains(html, `<\/script>`) {
 		t.Fatalf("expected escaped script close tag inside embedded board JSON")
 	}
+
+	splitRes, err := BuildBundle(vault, BundleOptions{
+		All:              true,
+		MaxChars:         350,
+		SplitFiles:       true,
+		ExtraRedactTerms: terms,
+	})
+	if err != nil {
+		t.Fatalf("BuildBundle splitFiles: %v", err)
+	}
+	if len(splitRes.PartPaths) < 2 {
+		t.Fatalf("expected >= 2 split part files, got %v", splitRes.PartPaths)
+	}
+	for _, pp := range splitRes.PartPaths {
+		rawPart, rErr := os.ReadFile(pp)
+		if rErr != nil {
+			t.Fatalf("read split part %q: %v", pp, rErr)
+		}
+		if strings.Contains(string(rawPart), "entry-id:") {
+			t.Fatalf("split part %q leaked entry-id comment", pp)
+		}
+	}
+
+	prompt := BuildDistillPrompt(DistillRequest{
+		Batch: SessionBatch{SourceIDE: "cursor", Turns: []SessionTurn{{TurnSeq: 1, UserText: "u", AssistantText: "a"}}},
+	})
+	if !strings.Contains(prompt, "FooPage.tsx(199,33)") || !strings.Contains(prompt, "/v3/...") {
+		t.Fatalf("BuildDistillPrompt missing tightened anti-trivia constraints")
+	}
 }

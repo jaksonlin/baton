@@ -191,7 +191,21 @@ func ImportMarkdownMemories(ctx context.Context, backend rpc.Backend, md string,
 		return 0, 0, nil
 	}
 
-	existingRes, err := backend.ListMemories(ctx, rpc.MemoryListRequest{Status: "active", Limit: 1000})
+	listQuery := ""
+	if firstScope := strings.TrimSpace(reqs[0].Scope); firstScope != "" {
+		sameScope := true
+		for _, r := range reqs[1:] {
+			if !strings.EqualFold(strings.TrimSpace(r.Scope), firstScope) {
+				sameScope = false
+				break
+			}
+		}
+		if sameScope {
+			listQuery = firstScope
+		}
+	}
+
+	existingRes, err := backend.ListMemories(ctx, rpc.MemoryListRequest{Status: "active", Query: listQuery, Limit: 1000})
 	if err != nil {
 		return 0, 0, err
 	}

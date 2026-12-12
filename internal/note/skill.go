@@ -54,7 +54,7 @@ See [references/format.md](./references/format.md) for the exact JSON schema and
 ## Strict Privacy & Anti-Leak Rules
 
 1. **Zero cloud upload**: ` + "`baton-note`" + ` never connects to any remote server or sync service.
-2. **De-business everything**: Strip company names, customer names, repository/project codenames, database table/column names, internal domains/IPs, emails, and proprietary business rules. Generalize them into reusable engineering concepts.
+2. **De-business & generalize everything**: Strip company names, customer names, repository/project codenames, database table/column names, internal domains/IPs, internal API path prefixes (e.g. ` + "`/v3/...`" + `), emails, and proprietary business rules. Also avoid transactional single-PR trivia such as file line numbers (` + "`FooPage.tsx(199,33)`" + `), local symbol renames (` + "`setXxx -> updateXxx`" + `), raw session counts, or "build not yet verified" status notes — extract durable engineering principles that remain useful 3–5 years later.
 3. **Human review before copy-paste**: Always save drafts via ` + "`save-draft`" + `, show the draft list & any leak warnings to the user, and wait for confirmation before running ` + "`approve --all`" + ` or copying to the clipboard.
 4. **Copy-paste friendly delivery (corporate DLP / aTrust safe)**: Never require uploading files to external websites when copying text is preferred — deliver approved general notes via ` + "`bundle --copy`" + ` (with ` + "`--max-chars 15000 --part N`" + ` when long) or the zero-port offline ` + "`board`" + ` HTML page.
 
@@ -92,6 +92,7 @@ See [references/format.md](./references/format.md) for the exact JSON schema and
    - To paste directly into NotebookLM (` + "`添加来源 -> 复制的文本`" + `):
      - Short digest: ` + "`<run> bundle --week current --copy`" + ` (or ` + "`--topic <slug> --copy`" + `).
      - Long digest (>15k chars): ` + "`<run> bundle --week current --max-chars 15000 --part 1 --copy`" + `, then ` + "`--part 2`" + `, etc.
+     - Multi-file annual/topic export for NotebookLM upload: ` + "`<run> bundle --all --max-chars 15000 --split-files`" + ` (outputs clean numbered ` + "`-part-XX.md`" + ` files without ` + "`entry-id`" + ` comments).
      - Visual multi-card copy board (zero listening ports): ` + "`<run> board`" + ` and share the path to ` + "`<vault>/_bundles/copy-board.html`" + `.
 `
 }
@@ -128,10 +129,20 @@ Pipe JSON on ` + "`stdin`" + ` or pass ` + "`--file path.json`" + `:
 - YAML Frontmatter keys: ` + "`title`" + `, ` + "`topic`" + `, ` + "`date`" + `, ` + "`updated`" + `, ` + "`weeks`" + `, ` + "`tags`" + `, ` + "`sources`" + `, ` + "`sanitized: true`" + `.
 - Entries are separated by ` + "`<!-- entry-id: <12hex> -->`" + ` + ` + "`## YYYY-MM-DD · <entry_title>`" + ` so repeated ` + "`approve`" + ` runs are strictly idempotent.
 
-## 3. NotebookLM Copy-Paste Output (` + "`bundle`" + ` & ` + "`board`" + `)
+## 3. NotebookLM Copy-Paste & Multi-Part Export (` + "`bundle`" + ` & ` + "`board`" + `)
 
 - Reads **only** ` + "`topics/*.md`" + ` (never ` + "`_drafts/`" + `).
-- Strips ` + "`[[wikilink|alias]]`" + ` -> ` + "`alias`" + ` and removes HTML ` + "`entry-id`" + ` comments.
-- Use ` + "`--max-chars 15000 --part N --copy`" + ` to copy clean semantic chunks directly into the OS clipboard, or run ` + "`baton-note board`" + ` to open ` + "`_bundles/copy-board.html`" + ` locally in any browser.
+- Strips ` + "`[[wikilink|alias]]`" + ` -> ` + "`alias`" + ` and removes all ` + "`<!-- entry-id: ... -->`" + ` comments.
+- Keep notes focused on 3–5 year durable engineering principles (avoid single-PR line numbers, symbol renames, or internal URL prefixes).
+- Use ` + "`--max-chars 15000 --part N --copy`" + ` to copy clean semantic chunks directly into the OS clipboard, ` + "`--all --max-chars 15000 --split-files`" + ` to write numbered ` + "`-part-XX.md`" + ` files, or ` + "`baton-note board`" + ` to open ` + "`_bundles/copy-board.html`" + ` locally in any browser.
+
+## 4. Quarterly NotebookLM → Personal Baton ` + "`global`" + ` Rules Distillation
+
+Run this prompt inside your NotebookLM notebook to distill 30–50 durable global rules for Baton Web UI import (` + "`导入 Markdown`" + ` / ` + "`baton import`" + `). **Output plain Markdown bullets without ` + "` ``` `" + ` fences**, because Baton's Markdown importer skips fenced code blocks:
+
+> 请基于当前 Notebook 的全部来源，提炼 30～50 条未来 3～5 年依然成立、跨项目可复用的个人工程铁律。只保留架构取舍、状态一致性、数据库/缓存、测试边界、发布与运维可靠性方面的高价值结论，剔除一次性数字、文件名行号与局部符号改名。严格按以下格式逐行输出（每条 ≤ 120 字，不要加 ` + "` ``` `" + ` 代码块围栏）：
+> - **[decision | global]** <原则或选型结论>
+> - **[pitfall | global]** <常见陷阱及规避做法>
+> - **[preference | global]** <个人偏好的工程规范与检查清单>
 `
 }

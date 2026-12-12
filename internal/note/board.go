@@ -185,7 +185,7 @@ func collectBoardTopics(vaultDir string, extraTerms []string) ([]boardTopic, err
 				clean.WriteString(ce + "\n\n")
 			}
 		}
-		copyText := SanitizeForDistill(clean.String(), extraTerms)
+		copyText := stripEntryIDComments(SanitizeForDistill(clean.String(), extraTerms))
 		topics = append(topics, boardTopic{
 			Slug:        slug,
 			Title:       title,

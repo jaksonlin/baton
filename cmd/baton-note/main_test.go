@@ -147,4 +147,12 @@ func TestBatonNoteEndToEndCLI(t *testing.T) {
 	if err != nil || strings.Contains(string(boardBytes), "INTERNAL_ONLY_APP") || !strings.Contains(string(boardBytes), "复制粘贴与分段测试") {
 		t.Fatalf("unexpected copy-board.html err=%v", err)
 	}
+
+	if out, errOut, code := runCLI("bundle", "--config", cfgPath, "--all", "--max-chars", "280", "--split-files"); code != 0 || !strings.Contains(out, "-part-01.md") || !strings.Contains(out, "-part-02.md") {
+		t.Fatalf("bundle split-files failed code=%d out=%s err=%s", code, out, errOut)
+	}
+	partBytes, err := os.ReadFile(filepath.Join(vaultDir, "_bundles", "notebooklm-all-part-01.md"))
+	if err != nil || strings.Contains(string(partBytes), "entry-id:") {
+		t.Fatalf("unexpected split bundle part-01 err=%v", err)
+	}
 }

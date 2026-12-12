@@ -174,6 +174,7 @@ func runBundle(args []string, stdout, stderr io.Writer) error {
 	outFlag := fs.String("out", "", "Custom output file path")
 	maxCharsFlag := fs.Int("max-chars", 0, "Split output semantically into parts of at most N chars (e.g. 15000)")
 	partFlag := fs.Int("part", 1, "1-based part index when --max-chars splits output")
+	splitFilesFlag := fs.Bool("split-files", false, "Write each semantic chunk as a separate numbered -part-XX.md file")
 	copyFlag := fs.Bool("copy", false, "Copy rendered Markdown (or selected --part) directly to system clipboard")
 	stdoutFlag := fs.Bool("stdout", false, "Print rendered Markdown (or selected --part) cleanly to stdout")
 	noFileFlag := fs.Bool("no-file", false, "Skip writing bundle .md file (useful with --copy / --stdout)")
@@ -203,6 +204,7 @@ func runBundle(args []string, stdout, stderr io.Writer) error {
 		All:              *allFlag,
 		OutPath:          *outFlag,
 		MaxChars:         *maxCharsFlag,
+		SplitFiles:       *splitFilesFlag,
 		NoFile:           *noFileFlag,
 		ExtraRedactTerms: cfg.RedactTerms,
 	})
@@ -231,7 +233,12 @@ func runBundle(args []string, stdout, stderr io.Writer) error {
 		statusW = stderr
 	}
 
-	if res.Path != "" {
+	if len(res.PartPaths) > 0 {
+		fmt.Fprintf(statusW, "已生成 NotebookLM 分片合集 (%d 个文件):\n", len(res.PartPaths))
+		for _, p := range res.PartPaths {
+			fmt.Fprintf(statusW, "  - %s\n", p)
+		}
+	} else if res.Path != "" {
 		fmt.Fprintf(statusW, "已生成 NotebookLM 合集: %s\n", res.Path)
 	}
 	fmt.Fprintf(statusW, "  范围: %s · 收录 %d 个主题 / %d 条经验 (%d bytes)\n",
