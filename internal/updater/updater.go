@@ -105,6 +105,9 @@ func Evaluate(manifest rpc.UpdateCheckResponse, currentVersion, selfSHA256, targ
 	if res.CurrentVersion != "" && res.CurrentVersion != "dev" && latestVer != "" && res.CurrentVersion == latestVer {
 		return res
 	}
+	if isCurrentNewer(res.CurrentVersion, latestVer) {
+		return res
+	}
 
 	res.Available = true
 	res.Artifact = art

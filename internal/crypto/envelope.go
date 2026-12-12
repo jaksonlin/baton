@@ -1,6 +1,8 @@
 package crypto
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/ecdh"
 	"crypto/hkdf"
 	"crypto/rand"
@@ -9,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,10 +22,12 @@ import (
 )
 
 const (
-	ProtocolVersion = 1
-	MaxClockSkewSec = 120
-	DefaultTTL      = 5 * time.Minute
-	DefaultMaxCache = 10000
+	ProtocolVersion         = 1
+	MaxClockSkewSec         = 120
+	DefaultTTL              = 5 * time.Minute
+	DefaultMaxCache         = 10000
+	responseGzipMinBytes    = 1024
+	maxDecompressedRPCBytes = 16 << 20
 )
 
 var (
@@ -47,6 +52,7 @@ type RequestPayload struct {
 	DeviceToken string          `json:"device_token"`
 	Op          string          `json:"op"`
 	Body        json.RawMessage `json:"body,omitempty"`
+	AcceptGzip  bool            `json:"accept_gzip,omitempty"`
 }
 
 // ResponsePayload is the decrypted server RPC frame.
@@ -58,9 +64,10 @@ type ResponsePayload struct {
 
 // SessionKeys holds per-request forward-secret symmetric keys derived via X25519 + HKDF.
 type SessionKeys struct {
-	ReqKey  []byte
-	RespKey []byte
-	EPK     []byte
+	ReqKey     []byte
+	RespKey    []byte
+	EPK        []byte
+	AcceptGzip bool
 }
 
 // ReplayCache tracks seen request IDs within a sliding TTL window.
@@ -199,6 +206,7 @@ func SealRequest(serverPub *ecdh.PublicKey, payload RequestPayload) (WireEnvelop
 	if payload.V == 0 {
 		payload.V = ProtocolVersion
 	}
+	payload.AcceptGzip = true
 
 	ePriv, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
@@ -234,7 +242,7 @@ func SealRequest(serverPub *ecdh.PublicKey, payload RequestPayload) (WireEnvelop
 		Nonce: base64.StdEncoding.EncodeToString(nonce),
 		CT:    base64.StdEncoding.EncodeToString(ct),
 	}
-	keys := SessionKeys{ReqKey: reqKey, RespKey: respKey, EPK: ePubBytes}
+	keys := SessionKeys{ReqKey: reqKey, RespKey: respKey, EPK: ePubBytes, AcceptGzip: payload.AcceptGzip}
 	return env, keys, nil
 }
 
@@ -292,7 +300,7 @@ func OpenRequest(serverPriv *ecdh.PrivateKey, env WireEnvelope, now time.Time, r
 	if replay != nil && replay.SeenOrAdd(payload.ReqID, now) {
 		return RequestPayload{}, SessionKeys{}, ErrReplayDetected
 	}
-	return payload, SessionKeys{ReqKey: reqKey, RespKey: respKey, EPK: epkBytes}, nil
+	return payload, SessionKeys{ReqKey: reqKey, RespKey: respKey, EPK: epkBytes, AcceptGzip: payload.AcceptGzip}, nil
 }
 
 // SealResponse encrypts an RPC response using the per-request derived response key and AAD.
@@ -308,6 +316,11 @@ func SealResponse(keys SessionKeys, reqID string, resp ResponsePayload) (WireEnv
 	plain, err := json.Marshal(resp)
 	if err != nil {
 		return WireEnvelope{}, err
+	}
+	if keys.AcceptGzip && len(plain) >= responseGzipMinBytes {
+		if gz, gzErr := gzipBytes(plain); gzErr == nil && len(gz) < len(plain) {
+			plain = gz
+		}
 	}
 	ct := aead.Seal(nil, nonce, plain, respAAD(keys.EPK, reqID))
 	return WireEnvelope{
@@ -338,11 +351,47 @@ func OpenResponse(keys SessionKeys, reqID string, env WireEnvelope) (ResponsePay
 	if err != nil {
 		return ResponsePayload{}, fmt.Errorf("%w: response authentication failed", ErrInvalidEnvelope)
 	}
+	if len(plain) >= 2 && plain[0] == 0x1f && plain[1] == 0x8b {
+		var decErr error
+		plain, decErr = gunzipBytes(plain, maxDecompressedRPCBytes)
+		if decErr != nil {
+			return ResponsePayload{}, fmt.Errorf("%w: %v", ErrInvalidEnvelope, decErr)
+		}
+	}
 	var resp ResponsePayload
 	if err := json.Unmarshal(plain, &resp); err != nil {
 		return ResponsePayload{}, fmt.Errorf("%w: invalid response json", ErrInvalidEnvelope)
 	}
 	return resp, nil
+}
+
+func gzipBytes(src []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	if _, err := gw.Write(src); err != nil {
+		_ = gw.Close()
+		return nil, err
+	}
+	if err := gw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func gunzipBytes(src []byte, maxBytes int64) ([]byte, error) {
+	gr, err := gzip.NewReader(bytes.NewReader(src))
+	if err != nil {
+		return nil, err
+	}
+	defer gr.Close()
+	out, err := io.ReadAll(io.LimitReader(gr, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(out)) > maxBytes {
+		return nil, fmt.Errorf("decompressed response exceeds %d bytes", maxBytes)
+	}
+	return out, nil
 }
 
 func reqAAD(ePub []byte) []byte {

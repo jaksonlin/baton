@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"baton/internal/config"
@@ -279,4 +280,86 @@ func TestWebHandlerRoutesAndGuards(t *testing.T) {
 		t.Fatalf("expected 503 on nil-client /api/overview, got %v %v", err, unconfRes)
 	}
 	_ = unconfRes.Body.Close()
+}
+
+func TestOverviewCacheAndInvalidation(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(filepath.Join(t.TempDir(), "baton.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	_, tok, err := st.CreateDeviceToken(ctx, "cache-win", "Cache PC", "windows", "antigravity")
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv, err := crypto.LoadOrCreateServerKey(filepath.Join(t.TempDir(), "server.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var rpcCalls atomic.Int32
+	rpcHandler := rpc.NewServer(st, priv, nil, nil).Handler()
+	rpcSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/rpc" {
+			rpcCalls.Add(1)
+		}
+		rpcHandler.ServeHTTP(w, r)
+	}))
+	defer rpcSrv.Close()
+
+	pub := crypto.EncodePublicKey(priv.PublicKey())
+	client, err := rpc.NewClient(rpcSrv.URL, pub, tok, rpcSrv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	disableWSL := false
+	cfg := config.ClientConfig{
+		ServerURL:             rpcSrv.URL,
+		ServerPubKey:          pub,
+		DeviceToken:           tok,
+		ListenAddr:            "127.0.0.1:7788",
+		AutoDiscoverWSL:       &disableWSL,
+		DisableDefaultSources: true,
+	}
+	webSrv := httptest.NewServer(NewHandler(client, cfg, &fakeSyncCtrl{status: SyncStatus{Status: "ok"}}))
+	defer webSrv.Close()
+
+	getOverview := func(path string) {
+		t.Helper()
+		res, err := http.Get(webSrv.URL + path)
+		if err != nil || res.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s failed: %v %v", path, err, res)
+		}
+		_ = res.Body.Close()
+	}
+
+	// First load hits RPC once; second load within TTL hits cache without an RPC call.
+	getOverview("/api/overview")
+	getOverview("/api/overview")
+	if got := rpcCalls.Load(); got != 1 {
+		t.Fatalf("expected 1 RPC call after cached repeat GET /api/overview, got %d", got)
+	}
+
+	// Explicit refresh=1 bypasses cache.
+	getOverview("/api/overview?refresh=1")
+	if got := rpcCalls.Load(); got != 2 {
+		t.Fatalf("expected 2 RPC calls after ?refresh=1, got %d", got)
+	}
+
+	// A write mutation invalidates the overview cache.
+	memRes, err := http.Post(webSrv.URL+"/api/memories", "application/json",
+		strings.NewReader(`{"kind":"decision","scope":"global","content":"Cache invalidation test rule"}`))
+	if err != nil || memRes.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/memories failed: %v %v", err, memRes)
+	}
+	_ = memRes.Body.Close()
+
+	callsAfterWrite := rpcCalls.Load()
+	getOverview("/api/overview")
+	if got := rpcCalls.Load(); got != callsAfterWrite+1 {
+		t.Fatalf("expected overview cache invalidation after write (before=%d, after=%d)", callsAfterWrite, got)
+	}
 }

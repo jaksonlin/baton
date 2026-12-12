@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
 
 	"baton/internal/config"
 	"baton/internal/domain"
@@ -59,6 +60,7 @@ func NewHandler(client rpc.Backend, cfg config.ClientConfig, ctrl SyncController
 	}
 
 	mux := http.NewServeMux()
+	ovCache := newOverviewCache(30 * time.Second)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFileFS(w, r, sub, "index.html")
 	})
@@ -88,6 +90,7 @@ func NewHandler(client rpc.Backend, cfg config.ClientConfig, ctrl SyncController
 			writeErr(w, http.StatusBadGateway, err.Error())
 			return
 		}
+		ovCache.invalidate()
 		writeJSON(w, http.StatusOK, st)
 	})
 
@@ -95,7 +98,9 @@ func NewHandler(client rpc.Backend, cfg config.ClientConfig, ctrl SyncController
 		if !requireClient(w, client) {
 			return
 		}
-		res, err := client.Overview(r.Context())
+		refresh := strings.TrimSpace(r.URL.Query().Get("refresh"))
+		force := refresh == "1" || strings.EqualFold(refresh, "true")
+		res, err := ovCache.get(r.Context(), force, client.Overview)
 		if err != nil {
 			writeErr(w, http.StatusBadGateway, err.Error())
 			return
@@ -131,6 +136,7 @@ func NewHandler(client rpc.Backend, cfg config.ClientConfig, ctrl SyncController
 			writeErr(w, http.StatusBadGateway, err.Error())
 			return
 		}
+		ovCache.invalidate()
 		writeJSON(w, http.StatusOK, res)
 	})
 
@@ -157,6 +163,7 @@ func NewHandler(client rpc.Backend, cfg config.ClientConfig, ctrl SyncController
 			writeErr(w, http.StatusBadGateway, err.Error())
 			return
 		}
+		ovCache.invalidate()
 		writeJSON(w, http.StatusOK, res)
 	})
 
@@ -192,6 +199,7 @@ func NewHandler(client rpc.Backend, cfg config.ClientConfig, ctrl SyncController
 			writeErr(w, http.StatusBadGateway, err.Error())
 			return
 		}
+		ovCache.invalidate()
 		writeJSON(w, http.StatusOK, res)
 	})
 
@@ -204,6 +212,7 @@ func NewHandler(client rpc.Backend, cfg config.ClientConfig, ctrl SyncController
 			writeErr(w, http.StatusBadGateway, err.Error())
 			return
 		}
+		ovCache.invalidate()
 		writeJSON(w, http.StatusOK, res)
 	})
 
@@ -216,6 +225,7 @@ func NewHandler(client rpc.Backend, cfg config.ClientConfig, ctrl SyncController
 			writeErr(w, http.StatusBadGateway, err.Error())
 			return
 		}
+		ovCache.invalidate()
 		writeJSON(w, http.StatusOK, res)
 	})
 
@@ -233,6 +243,7 @@ func NewHandler(client rpc.Backend, cfg config.ClientConfig, ctrl SyncController
 			writeErr(w, http.StatusBadGateway, err.Error())
 			return
 		}
+		ovCache.invalidate()
 		httpJSON, stdioJSON := buildMCPSnippets(cfg.ListenAddr)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"device":          res.Device,
@@ -252,6 +263,7 @@ func NewHandler(client rpc.Backend, cfg config.ClientConfig, ctrl SyncController
 			writeErr(w, http.StatusBadGateway, err.Error())
 			return
 		}
+		ovCache.invalidate()
 		writeJSON(w, http.StatusOK, res)
 	})
 
@@ -263,7 +275,7 @@ func NewHandler(client rpc.Backend, cfg config.ClientConfig, ctrl SyncController
 		})
 	})
 
-	mux.HandleFunc("POST /api/ingest", handleIngest(client, cfg))
+	mux.HandleFunc("POST /api/ingest", handleIngest(client, cfg, ovCache.invalidate))
 	mountDiscoverRoutes(mux, cfg, ctrl)
 	mountPairRoutes(mux, ctrl)
 	mountLogRoute(mux, ctrl)

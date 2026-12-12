@@ -136,7 +136,7 @@ document.getElementById("btn-sync").addEventListener("click", async () => {
     await api("/api/sync", { method: "POST", body: "{}" });
     toast("同步完成");
     await refreshStatus();
-    await loadOverview();
+    await loadOverview({ force: true });
   } catch (e) {
     toast(e.message);
   } finally {
@@ -144,9 +144,16 @@ document.getElementById("btn-sync").addEventListener("click", async () => {
   }
 });
 
-async function loadOverview() {
+async function loadOverview(opts = {}) {
+  const force = Boolean(opts && opts.force);
+  if (!state.devices.length && !state.tasks.length) {
+    const devGrid = document.getElementById("devices-grid");
+    const taskRoot = document.getElementById("tasks-list");
+    if (devGrid) devGrid.innerHTML = `<div class="card muted">正在加载设备列表…</div>`;
+    if (taskRoot) taskRoot.innerHTML = `<div class="card muted">正在加载跨设备任务线…</div>`;
+  }
   try {
-    const ov = await api("/api/overview");
+    const ov = await api(force ? "/api/overview?refresh=1" : "/api/overview");
     state.devices = ov.devices || [];
     state.tasks = ov.tasks || [];
     state.projects = ov.projects || [];
@@ -462,6 +469,7 @@ async function loadMemories() {
   const status = document.getElementById("mem-status").value;
   const q = document.getElementById("mem-query").value;
   const root = document.getElementById("memories-list");
+  if (root) root.innerHTML = `<div class="card muted">正在加载记忆…</div>`;
   try {
     const res = await api(`/api/memories?status=${encodeURIComponent(status)}&q=${encodeURIComponent(q)}`);
     state.memories = res.memories || [];

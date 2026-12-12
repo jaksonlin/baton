@@ -25,7 +25,7 @@ type IngestTurnRequest struct {
 	CreatedAt     string   `json:"created_at,omitempty"`
 }
 
-func handleIngest(client rpc.Backend, cfg config.ClientConfig) http.HandlerFunc {
+func handleIngest(client rpc.Backend, cfg config.ClientConfig, onSuccess ...func()) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if isNilBackend(client) {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "rpc client unavailable"})
@@ -79,6 +79,11 @@ func handleIngest(client rpc.Backend, cfg config.ClientConfig) http.HandlerFunc 
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 			return
+		}
+		for _, fn := range onSuccess {
+			if fn != nil {
+				fn()
+			}
 		}
 		writeJSON(w, http.StatusOK, resp)
 	}

@@ -287,3 +287,120 @@ func TestDownloadRetriesTransientChunkFailure(t *testing.T) {
 		t.Fatalf("recovered payload mismatch: len=%d want=%d", len(got), len(payload))
 	}
 }
+
+func TestEvaluatePreventsDowngrade(t *testing.T) {
+	t.Parallel()
+
+	const target = "baton-tray-windows-amd64"
+	makeManifest := func(ver string) rpc.UpdateCheckResponse {
+		return rpc.UpdateCheckResponse{
+			Available:   true,
+			Version:     ver,
+			Notes:       "release notes",
+			PublishedAt: "2026-12-07T00:00:00Z",
+			Artifacts: map[string]rpc.ReleaseArtifact{
+				target: {
+					Target:  target,
+					Version: ver,
+					SHA256:  "server-sha256",
+					Size:    1024,
+				},
+			},
+		}
+	}
+
+	cases := []struct {
+		name      string
+		current   string
+		latest    string
+		wantAvail bool
+	}{
+		{
+			name:      "local newer date than server prevents downgrade",
+			current:   "20261213-8f66e6b",
+			latest:    "20261207-663bc44",
+			wantAvail: false,
+		},
+		{
+			name:      "local older date than server offers upgrade",
+			current:   "20261207-663bc44",
+			latest:    "20261213-8f66e6b",
+			wantAvail: true,
+		},
+		{
+			name:      "same date newer numeric rev prevents downgrade",
+			current:   "20261206-v2",
+			latest:    "20261206-v1",
+			wantAvail: false,
+		},
+		{
+			name:      "same date older numeric rev offers upgrade",
+			current:   "20261206-v1",
+			latest:    "20261206-v2",
+			wantAvail: true,
+		},
+		{
+			name:      "same date different git hashes allows hotfix upgrade",
+			current:   "20261213-8f66e6b",
+			latest:    "20261213-9a1b2c3",
+			wantAvail: true,
+		},
+		{
+			name:      "local newer semver prevents downgrade",
+			current:   "v0.6.0",
+			latest:    "v0.5.9",
+			wantAvail: false,
+		},
+		{
+			name:      "final semver newer than prerelease prevents downgrade",
+			current:   "v0.5.0",
+			latest:    "v0.5.0-rc1",
+			wantAvail: false,
+		},
+		{
+			name:      "local older semver offers upgrade",
+			current:   "v0.5.0",
+			latest:    "v0.5.1",
+			wantAvail: true,
+		},
+		{
+			name:      "prerelease semver older than final offers upgrade",
+			current:   "v0.5.0-rc1",
+			latest:    "v0.5.0",
+			wantAvail: true,
+		},
+		{
+			name:      "dev build with mismatched sha still offers upgrade",
+			current:   "dev",
+			latest:    "20261207-663bc44",
+			wantAvail: true,
+		},
+		{
+			name:      "mismatched schemes do not block scheme migration",
+			current:   "v0.5.0",
+			latest:    "20261207-663bc44",
+			wantAvail: true,
+		},
+		{
+			name:      "9-digit number is not treated as YYYYMMDD",
+			current:   "202612130-abc",
+			latest:    "20261207-663bc44",
+			wantAvail: true,
+		},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ev := Evaluate(makeManifest(tc.latest), tc.current, "local-sha256", target)
+			if ev.Available != tc.wantAvail {
+				t.Fatalf("Evaluate(%q vs %q).Available = %v, want %v (res=%+v)",
+					tc.current, tc.latest, ev.Available, tc.wantAvail, ev)
+			}
+			if ev.LatestVersion != tc.latest {
+				t.Fatalf("LatestVersion = %q, want %q", ev.LatestVersion, tc.latest)
+			}
+		})
+	}
+}
